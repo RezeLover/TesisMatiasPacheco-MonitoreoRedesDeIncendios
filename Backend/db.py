@@ -1,5 +1,10 @@
+import base64
+import json
 import os
+import threading
 import time
+from collections import deque
+from datetime import datetime, timedelta, timezone
 
 import psycopg2
 
@@ -9,28 +14,47 @@ DB_NAME     = os.getenv("DB_NAME", "cimubb")
 DB_USER     = os.getenv("DB_USER", "postgres")
 DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 
+MAX_INTENTOS      = 5
+RECONEXION_CADA_S = 10
+MAX_PENDIENTES    = 20000
+
+LECTURAS = [
+    "temperatura", "humedad", "presion_bar", "humo_ppm", "detector_activo", "fuga_detectada",
+    "gabinete_abierto", "llama_detectada", "acceso_obstruido", "extintor_presente",
+]
+
+LECTURAS_NUEVAS = ["gabinete_abierto", "llama_detectada", "acceso_obstruido", "extintor_presente"]
+
+COLUMNAS_MEDICION = ["node_id", "nivel"] + LECTURAS + ["medido_en"]
+
 conn = None
+_lock = threading.RLock()
+_ultimo_intento = 0.0
+_pendientes = deque(maxlen=MAX_PENDIENTES)
+
+
+def _abrir():
+    global conn
+    conn = psycopg2.connect(
+        host=DB_HOST, port=DB_PORT, database=DB_NAME,
+        user=DB_USER, password=DB_PASSWORD,
+        connect_timeout=5
+    )
+    conn.autocommit = True
 
 
 def conectar():
-    global conn
-    max_intentos = 5
-    for intento in range(max_intentos):
+    for intento in range(MAX_INTENTOS):
         try:
-            conn = psycopg2.connect(
-                host=DB_HOST, port=DB_PORT, database=DB_NAME,
-                user=DB_USER, password=DB_PASSWORD,
-                connect_timeout=5
-            )
-            conn.autocommit = True
+            _abrir()
             print(f"[DB] Conectado a PostgreSQL: {DB_USER}@{DB_HOST}:{DB_PORT}/{DB_NAME}")
             _crear_tablas()
             return True
         except psycopg2.OperationalError as e:
-            print(f"[DB] Intento {intento+1}/{max_intentos} falló: {e}")
-            if intento < max_intentos - 1:
+            print(f"[DB] Intento {intento+1}/{MAX_INTENTOS} falló: {e}")
+            if intento < MAX_INTENTOS - 1:
                 time.sleep(2)
-    print("[DB] No se pudo conectar a PostgreSQL — los datos no se persistirán")
+    print("[DB] No se pudo conectar a PostgreSQL — se seguirá reintentando")
     return False
 
 
@@ -38,142 +62,387 @@ def conectado():
     return conn is not None
 
 
+def _soltar():
+    global conn, _ultimo_intento
+    try:
+        if conn:
+            conn.close()
+    except psycopg2.Error:
+        pass
+    conn = None
+    _ultimo_intento = 0.0
+
+
+def _reconectar() -> bool:
+    global conn, _ultimo_intento
+    if time.time() - _ultimo_intento < RECONEXION_CADA_S:
+        return False
+    _ultimo_intento = time.time()
+    try:
+        _abrir()
+        _crear_tablas()
+    except psycopg2.Error as e:
+        conn = None
+        print(f"[DB] Sigue sin conexión: {e}")
+        return False
+    print(f"[DB] Conexión restablecida ({len(_pendientes)} mediciones pendientes)")
+    _vaciar_pendientes()
+    return True
+
+
+def _vaciar_pendientes():
+    while _pendientes:
+        datos = _pendientes.popleft()
+        if _insertar("mediciones", COLUMNAS_MEDICION, datos, "No se pudo guardar medición") is None:
+            _pendientes.appendleft(datos)
+            return
+
+
 def _crear_tablas():
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS alertas (
-            id SERIAL PRIMARY KEY,
-            node_id VARCHAR(64),
-            zona VARCHAR(64),
-            nivel VARCHAR(20),
-            alertas TEXT[],
-            temperatura FLOAT,
-            humedad FLOAT,
-            presion_bar FLOAT,
-            humo_ppm INT,
-            detector_activo BOOLEAN,
-            fuga_detectada BOOLEAN,
-            creado_en TIMESTAMPTZ DEFAULT now()
-        )
-    """)
-    cursor.execute("CREATE INDEX IF NOT EXISTS idx_alertas_creado_en ON alertas (creado_en DESC)")
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS nodos (
-            node_id VARCHAR(64) PRIMARY KEY,
-            zona VARCHAR(64) NOT NULL,
-            sensores TEXT[] NOT NULL,
-            creado_en TIMESTAMPTZ DEFAULT now(),
-            actualizado_en TIMESTAMPTZ DEFAULT now()
-        )
-    """)
-    cursor.close()
-    print("[DB] Tablas 'alertas' y 'nodos' verificadas")
+    with conn.cursor() as cursor:
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS alertas (
+                id SERIAL PRIMARY KEY,
+                node_id VARCHAR(64),
+                zona VARCHAR(64),
+                nivel VARCHAR(20),
+                alertas TEXT[],
+                temperatura FLOAT,
+                humedad FLOAT,
+                presion_bar FLOAT,
+                humo_ppm INT,
+                detector_activo BOOLEAN,
+                fuga_detectada BOOLEAN,
+                creado_en TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        for columna in LECTURAS_NUEVAS:
+            cursor.execute(f"ALTER TABLE alertas ADD COLUMN IF NOT EXISTS {columna} BOOLEAN")
+
+        cursor.execute("""
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name = 'alertas' AND column_name = 'resuelta_en'
+        """)
+        primera_migracion = cursor.fetchone() is None
+        cursor.execute("ALTER TABLE alertas ADD COLUMN IF NOT EXISTS origen VARCHAR(12) NOT NULL DEFAULT 'umbral'")
+        cursor.execute("ALTER TABLE alertas ADD COLUMN IF NOT EXISTS resuelta_en TIMESTAMPTZ")
+        cursor.execute("ALTER TABLE alertas ADD COLUMN IF NOT EXISTS reconocida_en TIMESTAMPTZ")
+        if primera_migracion:
+            cursor.execute("UPDATE alertas SET resuelta_en = creado_en")
+        quitar_datos_simulados(cursor)
+
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_alertas_creado_en ON alertas (creado_en DESC)")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS mediciones (
+                id BIGSERIAL PRIMARY KEY,
+                node_id VARCHAR(64) NOT NULL,
+                nivel VARCHAR(20),
+                temperatura FLOAT,
+                humedad FLOAT,
+                presion_bar FLOAT,
+                humo_ppm INT,
+                detector_activo BOOLEAN,
+                fuga_detectada BOOLEAN,
+                gabinete_abierto BOOLEAN,
+                llama_detectada BOOLEAN,
+                acceso_obstruido BOOLEAN,
+                extintor_presente BOOLEAN,
+                medido_en TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_mediciones_nodo_fecha ON mediciones (node_id, medido_en DESC)")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS nodos (
+                node_id VARCHAR(64) PRIMARY KEY,
+                zona VARCHAR(64) NOT NULL,
+                sensores TEXT[] NOT NULL,
+                creado_en TIMESTAMPTZ DEFAULT now(),
+                actualizado_en TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS mapa_zonas (
+                id VARCHAR(32) PRIMARY KEY,
+                nombre VARCHAR(64) NOT NULL,
+                tipo VARCHAR(20) NOT NULL,
+                x REAL NOT NULL,
+                y REAL NOT NULL,
+                w REAL NOT NULL,
+                h REAL NOT NULL,
+                piso SMALLINT NOT NULL DEFAULT 1,
+                node_ids TEXT[] NOT NULL DEFAULT '{}',
+                creado_en TIMESTAMPTZ DEFAULT now(),
+                actualizado_en TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        cursor.execute("ALTER TABLE mapa_zonas ADD COLUMN IF NOT EXISTS piso SMALLINT NOT NULL DEFAULT 1")
+        cursor.execute("""
+            CREATE TABLE IF NOT EXISTS revisiones (
+                id SERIAL PRIMARY KEY,
+                zona_id VARCHAR(32) NOT NULL,
+                zona_nombre VARCHAR(64) NOT NULL,
+                tipo VARCHAR(20) NOT NULL,
+                inspector VARCHAR(64) NOT NULL,
+                estado VARCHAR(20) NOT NULL,
+                checklist TEXT NOT NULL,
+                comentario TEXT,
+                foto BYTEA NOT NULL,
+                creado_en TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_revisiones_zona ON revisiones (zona_id, creado_en DESC)")
+    print("[DB] Tablas 'alertas', 'mediciones', 'nodos', 'mapa_zonas' y 'revisiones' verificadas")
 
 
-def guardar_alerta(processed: dict):
-    if not conn or not processed.get("alert"):
+def _correr(sql: str, params: tuple, error: str, devolver: bool = False):
+    with _lock:
+        for _ in range(2):
+            if conn is None and not _reconectar():
+                return None
+            try:
+                with conn.cursor() as cursor:
+                    cursor.execute(sql, params or None)
+                    return cursor.fetchall() if devolver else True
+            except (psycopg2.OperationalError, psycopg2.InterfaceError) as e:
+                print(f"[DB ERROR] {error}: conexión perdida ({e})")
+                _soltar()
+            except Exception as e:
+                print(f"[DB ERROR] {error}: {e}")
+                return False
+        return None
+
+
+def _ejecutar(sql: str, params: tuple, error: str):
+    return _correr(sql, params, error)
+
+
+def _consultar(sql: str, params: tuple, error: str) -> list:
+    return _correr(sql, params, error, devolver=True) or []
+
+
+def _insertar(tabla: str, columnas: list, datos: dict, error: str):
+    marcas = ", ".join(["%s"] * len(columnas))
+    return _ejecutar(f"INSERT INTO {tabla} ({', '.join(columnas)}) VALUES ({marcas})",
+                     tuple(datos.get(c) for c in columnas), error)
+
+
+def tiene_columna_simulado(cursor, tabla: str) -> bool:
+    cursor.execute("""
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name = %s AND column_name = 'simulado'
+    """, (tabla,))
+    return cursor.fetchone() is not None
+
+
+def quitar_datos_simulados(cursor):
+    if tiene_columna_simulado(cursor, "mediciones"):
+        cursor.execute("""
+            DELETE FROM nodos WHERE node_id IN (
+                SELECT node_id FROM mediciones GROUP BY node_id HAVING bool_and(simulado))
+        """)
+        cursor.execute("DELETE FROM mediciones WHERE simulado AND node_id NOT LIKE 'Demo-%'")
+        cursor.execute("ALTER TABLE mediciones DROP COLUMN simulado")
+        print("[DB] Datos de nodos simulados eliminados de mediciones")
+    if tiene_columna_simulado(cursor, "alertas"):
+        cursor.execute("DELETE FROM alertas WHERE simulado")
+        cursor.execute("ALTER TABLE alertas DROP COLUMN simulado")
+        print("[DB] Alertas simuladas eliminadas")
+
+
+def _iso(fecha):
+    return fecha.isoformat() if fecha else None
+
+
+def abrir_alerta(datos: dict):
+    columnas = ["node_id", "zona", "nivel", "alertas", "origen"] + LECTURAS
+    marcas = ", ".join(["%s"] * len(columnas))
+    filas = _consultar(f"INSERT INTO alertas ({', '.join(columnas)}) VALUES ({marcas}) RETURNING id",
+                       tuple(datos.get(c) for c in columnas), "No se pudo guardar alerta")
+    return filas[0][0] if filas else None
+
+
+def cerrar_alerta(alerta_id: int):
+    _ejecutar("UPDATE alertas SET resuelta_en = now() WHERE id = %s", (alerta_id,), "No se pudo cerrar alerta")
+
+
+def alertas_abiertas() -> list:
+    filas = _consultar("SELECT id, node_id, origen, alertas FROM alertas WHERE resuelta_en IS NULL", (),
+                       "No se pudieron obtener alertas abiertas")
+    return [{"id": r[0], "node_id": r[1], "origen": r[2], "alertas": r[3] or []} for r in filas]
+
+
+def reconocer_criticas():
+    _ejecutar("""
+        UPDATE alertas SET reconocida_en = now()
+        WHERE resuelta_en IS NULL AND nivel = 'CRITICO' AND reconocida_en IS NULL
+    """, (), "No se pudo reconocer la alarma")
+
+
+def alarma_silenciada() -> bool:
+    filas = _consultar("""
+        SELECT count(*), count(*) FILTER (WHERE reconocida_en IS NULL)
+        FROM alertas
+        WHERE resuelta_en IS NULL AND nivel = 'CRITICO'
+    """, (), "No se pudo consultar la alarma")
+    return bool(filas) and filas[0][0] > 0 and filas[0][1] == 0
+
+
+def guardar_medicion(processed: dict):
+    datos = {
+        **processed,
+        "medido_en": processed.get("medido_en") or datetime.now(timezone.utc),
+    }
+    if _insertar("mediciones", COLUMNAS_MEDICION, datos, "No se pudo guardar medición") is None:
+        _pendientes.append(datos)
+
+
+def obtener_alertas(limite: int = 50) -> list:
+    columnas = ["id", "node_id", "zona", "nivel", "alertas"] + LECTURAS + [
+        "origen", "creado_en", "resuelta_en", "reconocida_en"]
+    filas = _consultar(f"""
+        SELECT {', '.join(columnas)}
+        FROM alertas
+        ORDER BY creado_en DESC
+        LIMIT %s
+    """, (limite,), "No se pudieron obtener alertas")
+    alertas = []
+    for fila in filas:
+        alerta = dict(zip(columnas, fila))
+        alerta["alertas"] = alerta["alertas"] or []
+        for campo in ("creado_en", "resuelta_en", "reconocida_en"):
+            alerta[campo] = _iso(alerta[campo])
+        alertas.append(alerta)
+    return alertas
+
+
+def depurar_mediciones(dias: int):
+    if dias <= 0:
         return
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO alertas
-            (node_id, zona, nivel, alertas, temperatura, humedad, presion_bar, humo_ppm, detector_activo, fuga_detectada)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-        """, (
-            processed.get("node_id"),
-            processed.get("zona"),
-            processed.get("nivel"),
-            processed.get("alertas"),
-            processed.get("temperatura"),
-            processed.get("humedad"),
-            processed.get("presion_bar"),
-            processed.get("humo_ppm"),
-            processed.get("detector_activo"),
-            processed.get("fuga_detectada"),
-        ))
-        cursor.close()
-    except Exception as e:
-        print(f"[DB ERROR] No se pudo guardar alerta: {e}")
+    borradas = _consultar("""
+        WITH borradas AS (
+            DELETE FROM mediciones WHERE medido_en < now() - make_interval(days => %s) RETURNING 1
+        ) SELECT count(*) FROM borradas
+    """, (dias,), "No se pudieron depurar las mediciones")
+    if borradas and borradas[0][0]:
+        print(f"[DB] {borradas[0][0]} mediciones de más de {dias} días eliminadas")
 
 
-def obtener_alertas(limite=50):
-    if not conn:
-        return []
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            SELECT id, node_id, zona, nivel, alertas, temperatura, humedad, presion_bar, humo_ppm,
-                   detector_activo, fuga_detectada, creado_en
-            FROM alertas
-            ORDER BY creado_en DESC
-            LIMIT %s
-        """, (limite,))
-        rows = cursor.fetchall()
-        cursor.close()
+def nodos_con_mediciones(dias: int) -> list:
+    desde = datetime.now(timezone.utc) - timedelta(days=dias)
+    filas = _consultar("""
+        SELECT node_id, max(medido_en)
+        FROM mediciones
+        WHERE medido_en >= %s
+        GROUP BY node_id
+        ORDER BY node_id
+    """, (desde,), "No se pudieron listar nodos con mediciones")
+    return [{"node_id": r[0], "ultima": r[1].timestamp()} for r in filas]
 
-        alertas = []
-        for row in rows:
-            alertas.append({
-                "id": row[0],
-                "node_id": row[1],
-                "zona": row[2],
-                "nivel": row[3],
-                "alertas": row[4] or [],
-                "temperatura": row[5],
-                "humedad": row[6],
-                "presion_bar": row[7],
-                "humo_ppm": row[8],
-                "detector_activo": row[9],
-                "fuga_detectada": row[10],
-                "creado_en": row[11].isoformat() if row[11] else None,
-            })
-        return alertas
-    except Exception as e:
-        print(f"[DB ERROR] No se pudieron obtener alertas: {e}")
-        return []
+
+def serie_15min(node_id: str, desde: float) -> list:
+    filas = _consultar("""
+        SELECT floor(extract(epoch FROM medido_en) / 900) * 900 AS t,
+               avg(presion_bar), avg(temperatura), avg(humedad), avg(humo_ppm),
+               count(detector_activo), count(*) FILTER (WHERE detector_activo IS FALSE),
+               count(gabinete_abierto), count(*) FILTER (WHERE gabinete_abierto IS TRUE)
+        FROM mediciones
+        WHERE node_id = %s AND medido_en >= to_timestamp(%s)
+        GROUP BY 1
+        ORDER BY 1
+    """, (node_id, desde), "No se pudo obtener la serie del nodo")
+    return [
+        {"t": float(r[0]), "presion_bar": r[1], "temperatura": r[2], "humedad": r[3], "humo_ppm": r[4],
+         "det_total": r[5], "det_fallas": r[6], "gab_total": r[7], "gab_abierto": r[8]}
+        for r in filas
+    ]
 
 
 def guardar_nodo(node_id: str, zona: str, sensores: list):
-    if not conn:
-        return
-    try:
-        cursor = conn.cursor()
-        cursor.execute("""
-            INSERT INTO nodos (node_id, zona, sensores)
-            VALUES (%s, %s, %s)
-            ON CONFLICT (node_id) DO UPDATE
-            SET zona = EXCLUDED.zona,
-                sensores = EXCLUDED.sensores,
-                actualizado_en = now()
-        """, (node_id, zona, sensores))
-        cursor.close()
-    except Exception as e:
-        print(f"[DB ERROR] No se pudo guardar nodo: {e}")
+    _ejecutar("""
+        INSERT INTO nodos (node_id, zona, sensores)
+        VALUES (%s, %s, %s)
+        ON CONFLICT (node_id) DO UPDATE
+        SET zona = EXCLUDED.zona,
+            sensores = EXCLUDED.sensores,
+            actualizado_en = now()
+    """, (node_id, zona, sensores), "No se pudo guardar nodo")
 
 
-def obtener_nodos():
-    if not conn:
-        return []
-    try:
-        cursor = conn.cursor()
-        cursor.execute("SELECT node_id, zona, sensores FROM nodos ORDER BY node_id")
-        rows = cursor.fetchall()
-        cursor.close()
-        return [
-            {"node_id": r[0], "zona": r[1], "sensores": list(r[2] or [])}
-            for r in rows
-        ]
-    except Exception as e:
-        print(f"[DB ERROR] No se pudieron obtener nodos: {e}")
-        return []
+def obtener_nodos() -> list:
+    filas = _consultar("SELECT node_id, zona, sensores FROM nodos ORDER BY node_id", (),
+                       "No se pudieron obtener nodos")
+    return [{"node_id": r[0], "zona": r[1], "sensores": list(r[2] or [])} for r in filas]
 
 
 def eliminar_nodo(node_id: str):
-    if not conn:
-        return
-    try:
-        cursor = conn.cursor()
-        cursor.execute("DELETE FROM nodos WHERE node_id = %s", (node_id,))
-        cursor.close()
-    except Exception as e:
-        print(f"[DB ERROR] No se pudo eliminar nodo: {e}")
+    _ejecutar("DELETE FROM nodos WHERE node_id = %s", (node_id,), "No se pudo eliminar nodo")
+
+
+def guardar_zona(z: dict):
+    _ejecutar("""
+        INSERT INTO mapa_zonas (id, nombre, tipo, x, y, w, h, piso, node_ids)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        ON CONFLICT (id) DO UPDATE
+        SET nombre = EXCLUDED.nombre,
+            tipo = EXCLUDED.tipo,
+            x = EXCLUDED.x, y = EXCLUDED.y, w = EXCLUDED.w, h = EXCLUDED.h,
+            piso = EXCLUDED.piso,
+            node_ids = EXCLUDED.node_ids,
+            actualizado_en = now()
+    """, (z["id"], z["nombre"], z["tipo"], z["x"], z["y"], z["w"], z["h"], z["piso"], z["node_ids"]),
+        "No se pudo guardar zona del mapa")
+
+
+def obtener_zonas() -> list:
+    filas = _consultar("""
+        SELECT id, nombre, tipo, x, y, w, h, piso, node_ids
+        FROM mapa_zonas
+        ORDER BY creado_en, id
+    """, (), "No se pudieron obtener zonas del mapa")
+    return [
+        {"id": r[0], "nombre": r[1], "tipo": r[2], "x": r[3], "y": r[4], "w": r[5], "h": r[6],
+         "piso": r[7], "node_ids": list(r[8] or [])}
+        for r in filas
+    ]
+
+
+def eliminar_zona(zona_id: str):
+    _ejecutar("DELETE FROM mapa_zonas WHERE id = %s", (zona_id,), "No se pudo eliminar zona del mapa")
+
+
+def guardar_revision(r: dict) -> bool:
+    return _ejecutar("""
+        INSERT INTO revisiones (zona_id, zona_nombre, tipo, inspector, estado, checklist, comentario, foto)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+    """, (r["zona_id"], r["zona_nombre"], r["tipo"], r["inspector"], r["estado"],
+          json.dumps(r["checklist"], ensure_ascii=False), r["comentario"], psycopg2.Binary(r["foto"])),
+        "No se pudo guardar la revisión") is True
+
+
+def resumen_revisiones() -> dict:
+    filas = _consultar("""
+        SELECT DISTINCT ON (zona_id) zona_id, inspector, estado, creado_en
+        FROM revisiones
+        ORDER BY zona_id, creado_en DESC
+    """, (), "No se pudo obtener el resumen de revisiones")
+    return {r[0]: {"inspector": r[1], "estado": r[2], "fecha": _iso(r[3])} for r in filas}
+
+
+def obtener_revisiones(zona_id: str, limite: int = 20) -> list:
+    filas = _consultar("""
+        SELECT id, inspector, estado, checklist, comentario, creado_en
+        FROM revisiones
+        WHERE zona_id = %s
+        ORDER BY creado_en DESC
+        LIMIT %s
+    """, (zona_id, limite), "No se pudieron obtener las revisiones")
+    return [
+        {"id": r[0], "inspector": r[1], "estado": r[2], "checklist": json.loads(r[3]),
+         "comentario": r[4], "fecha": _iso(r[5])}
+        for r in filas
+    ]
+
+
+def obtener_foto(revision_id: int):
+    filas = _consultar("SELECT foto FROM revisiones WHERE id = %s", (revision_id,), "No se pudo obtener la foto")
+    return base64.b64encode(bytes(filas[0][0])).decode() if filas else None

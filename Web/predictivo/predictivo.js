@@ -1,0 +1,310 @@
+(() => {
+  'use strict';
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const ANCHO = 640;
+  const ALTO = 220;
+  const M = { izq: 50, der: 16, arr: 14, aba: 28 };
+  const HORA_MS = 3600000;
+  const DIA_MS = 86400000;
+  const MAX_PROYECCION_MS = 14 * DIA_MS;
+
+  const ESTADOS = {
+    tendencia:   { texto: 'Tendencia hacia el límite', clase: 'warn',   icono: '!' },
+    anomalia:    { texto: 'Fuera de lo normal',        clase: 'warn',   icono: '!' },
+    normal:      { texto: 'Normal',                    clase: 'ok',     icono: '✓' },
+    aprendiendo: { texto: 'Aprendiendo',               clase: 'neutro', icono: '…' },
+    sin_datos:   { texto: 'Sin datos recientes',       clase: 'off',    icono: '–' },
+  };
+
+  let resumen = [];
+  let selId = null;
+  let detalle = null;
+
+  const origen = n => (n.demo ? 'Demostración' : 'Real');
+  const orden = n => (n.demo ? 1 : 0);
+  const visible = () => document.getElementById('viewPred').classList.contains('visible');
+
+  function svg(tag, atributos, padre) {
+    const el = document.createElementNS(SVG_NS, tag);
+    Object.entries(atributos).forEach(([k, v]) => el.setAttribute(k, v));
+    if (padre) padre.append(el);
+    return el;
+  }
+
+  function numero(valor, decimales) {
+    return valor.toFixed(decimales).replace('.', ',');
+  }
+
+  function pill(estado) {
+    const e = ESTADOS[estado] || ESTADOS.sin_datos;
+    const el = crear('span', `pd-pill ${e.clase}`);
+    el.append(crear('span', 'pd-pill-ico', e.icono), crear('span', '', e.texto));
+    return el;
+  }
+
+  function pedirDetalle() {
+    if (selId) enviarComando({ cmd: 'obtener_analisis', node_id: selId });
+  }
+
+  function seleccionar(id) {
+    selId = id;
+    detalle = null;
+    renderLista();
+    renderDetalle(true);
+    pedirDetalle();
+  }
+
+  function renderLista() {
+    const lista = document.getElementById('predLista');
+    lista.innerHTML = '';
+    lista.append(crear('div', 'pd-titulo', 'Nodos analizados'));
+    if (!resumen.length) {
+      lista.append(crear('div', 'pd-vacio', 'Todavía no hay mediciones guardadas para analizar.'));
+      return;
+    }
+    [...resumen].sort((a, b) => orden(a) - orden(b) || a.zona.localeCompare(b.zona)).forEach(n => {
+      const boton = crear('button', `pd-nodo${n.node_id === selId ? ' sel' : ''}`);
+      const cabecera = crear('div', 'pd-nodo-cab');
+      cabecera.append(crear('b', '', n.zona), crear('span', 'pd-origen', origen(n)));
+      boton.append(cabecera, crear('div', 'pd-nodo-id', n.node_id), pill(n.estado));
+      boton.addEventListener('click', () => seleccionar(n.node_id));
+      lista.append(boton);
+    });
+  }
+
+  function renderDetalle(cargando) {
+    const main = document.getElementById('predMain');
+    main.innerHTML = '';
+    if (!selId) {
+      main.append(crear('div', 'pd-vacio grande', 'Elige un nodo de la lista para ver su análisis.'));
+      return;
+    }
+    if (!detalle) {
+      main.append(crear('div', 'pd-vacio grande', cargando ? 'Cargando análisis…' : 'Este nodo todavía no tiene análisis.'));
+      return;
+    }
+
+    const cabecera = crear('div', 'pd-cab');
+    const titulo = crear('div');
+    const hora = new Date(detalle.actualizado).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
+    titulo.append(
+      crear('h2', 'pd-h2', detalle.zona),
+      crear('div', 'pd-sub', `${detalle.node_id} · ${origen(detalle)} · analizado a las ${hora}`),
+    );
+    cabecera.append(titulo, pill(detalle.estado));
+    main.append(cabecera);
+    const guia = crear('div', 'pd-guia');
+    [
+      ['ok', 'Normal', 'el valor está dentro de lo habitual para esta hora del día.'],
+      ['warn', 'Fuera de lo normal', 'el valor se aleja de lo habitual aunque todavía no cruce el límite de alarma.'],
+      ['warn', 'Tendencia hacia el límite', 'en los últimos 3 días el valor viene subiendo o bajando parejo y, a ese ritmo, cruzará el límite en la fecha indicada.'],
+      ['neutro', 'Aprendiendo', 'el sistema necesita 7 días de datos para saber qué es normal en cada hora.'],
+    ].forEach(([clase, titulo, texto]) => {
+      const fila = crear('div', 'pd-guia-fila');
+      fila.append(crear('b', `pd-guia-tit ${clase}`, titulo), crear('span', '', texto));
+      guia.append(fila);
+    });
+    main.append(guia);
+
+    if (detalle.reglas.length) {
+      const reglas = crear('div', 'pd-reglas');
+      detalle.reglas.forEach(r => {
+        const fila = crear('div', 'pd-regla');
+        fila.append(pill(r.activa ? 'anomalia' : 'normal'), crear('span', '', r.mensaje));
+        reglas.append(fila);
+      });
+      main.append(reglas);
+    }
+
+    const grilla = crear('div', 'pd-grilla');
+    detalle.variables.forEach(v => grilla.append(tarjeta(v)));
+    main.append(grilla);
+  }
+
+  function tarjeta(v) {
+    const caja = crear('section', 'pd-tarjeta');
+    const cabecera = crear('div', 'pd-tarjeta-cab');
+    const actual = v.actual === null ? '' : ` · ${numero(v.actual, v.decimales)} ${v.unidad}`;
+    cabecera.append(crear('h3', 'pd-h3', `${v.etiqueta}${actual}`), pill(v.estado));
+    caja.append(cabecera, crear('div', 'pd-mensaje', v.mensaje));
+    caja.append(grafico(v));
+    return caja;
+  }
+
+  function pasoBonito(rango) {
+    const bruto = rango / 4;
+    const potencia = Math.pow(10, Math.floor(Math.log10(bruto)));
+    const n = bruto / potencia;
+    return (n < 1.5 ? 1 : n < 3 ? 2 : n < 7 ? 5 : 10) * potencia;
+  }
+
+  function segmentos(puntos) {
+    const salida = [];
+    let actual = [];
+    puntos.forEach((p, i) => {
+      if (i && p.t - puntos[i - 1].t > 2 * HORA_MS) { salida.push(actual); actual = []; }
+      actual.push(p);
+    });
+    if (actual.length) salida.push(actual);
+    return salida;
+  }
+
+  function grafico(v) {
+    const cont = crear('div', 'pd-graf');
+    const serie = v.serie.map(p => ({ ...p, t: p.t * 1000 }));
+    if (serie.length < 2) {
+      cont.append(crear('div', 'pd-vacio', 'Aún no hay suficientes datos para graficar.'));
+      return cont;
+    }
+
+    const tMin = serie[0].t;
+    const tUltimo = serie[serie.length - 1].t;
+    let proyeccion = null;
+    if (v.proyeccion.length === 2) {
+      const [a, b] = v.proyeccion.map(p => ({ t: p.t * 1000, v: p.v }));
+      const tFin = Math.min(b.t, tUltimo + MAX_PROYECCION_MS);
+      const vFin = a.v + (b.v - a.v) * (tFin - a.t) / (b.t - a.t);
+      proyeccion = { a, b: { t: tFin, v: vFin }, cruza: b.t <= tFin, dias: v.dias_al_limite };
+    }
+    const tMax = proyeccion ? proyeccion.b.t : tUltimo;
+
+    const valores = serie.flatMap(p => [p.v, p.bajo, p.alto]).filter(x => x !== undefined);
+    if (proyeccion) valores.push(proyeccion.a.v, proyeccion.b.v);
+    let yMin = Math.min(...valores);
+    let yMax = Math.max(...valores);
+    const rangoDatos = Math.max(yMax - yMin, 1e-6);
+    const mostrarLimite = !!proyeccion || (v.limite > yMin - rangoDatos && v.limite < yMax + rangoDatos);
+    if (mostrarLimite) { yMin = Math.min(yMin, v.limite); yMax = Math.max(yMax, v.limite); }
+    const margen = (yMax - yMin || 1) * 0.08;
+    yMin -= margen;
+    yMax += margen;
+
+    const ancho = ANCHO - M.izq - M.der;
+    const alto = ALTO - M.arr - M.aba;
+    const x = t => M.izq + (t - tMin) / (tMax - tMin) * ancho;
+    const y = val => M.arr + (yMax - val) / (yMax - yMin) * alto;
+
+    const lienzo = svg('svg', { viewBox: `0 0 ${ANCHO} ${ALTO}`, class: 'pd-svg', role: 'img',
+      'aria-label': `${v.etiqueta}: ${v.mensaje}` });
+
+    const paso = pasoBonito(yMax - yMin);
+    const decimalesEje = paso < 1 ? Math.min(3, Math.ceil(-Math.log10(paso))) : 0;
+    for (let val = Math.ceil(yMin / paso) * paso; val <= yMax; val += paso) {
+      svg('line', { x1: M.izq, x2: ANCHO - M.der, y1: y(val), y2: y(val), class: 'pd-grid' }, lienzo);
+      svg('text', { x: M.izq - 6, y: y(val) + 3.5, class: 'pd-eje', 'text-anchor': 'end' }, lienzo)
+        .textContent = numero(val, decimalesEje);
+    }
+
+    const totalDias = (tMax - tMin) / DIA_MS;
+    const saltoDias = totalDias > 10 ? 2 : 1;
+    const primerDia = new Date(tMin);
+    primerDia.setHours(24, 0, 0, 0);
+    for (let t = primerDia.getTime(), i = 0; t < tMax; t += DIA_MS, i++) {
+      if (i % saltoDias) continue;
+      svg('line', { x1: x(t), x2: x(t), y1: M.arr, y2: ALTO - M.aba, class: 'pd-grid' }, lienzo);
+      svg('text', { x: x(t), y: ALTO - 9, class: 'pd-eje', 'text-anchor': 'middle' }, lienzo)
+        .textContent = new Date(t).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+    }
+
+    segmentos(serie.filter(p => p.bajo !== undefined)).forEach(tramo => {
+      const arriba = tramo.map(p => `${x(p.t)},${y(p.alto)}`);
+      const abajo = tramo.slice().reverse().map(p => `${x(p.t)},${y(p.bajo)}`);
+      svg('polygon', { points: [...arriba, ...abajo].join(' '), class: 'pd-banda' }, lienzo);
+    });
+
+    if (mostrarLimite) {
+      svg('line', { x1: M.izq, x2: ANCHO - M.der, y1: y(v.limite), y2: y(v.limite), class: 'pd-limite' }, lienzo);
+      svg('text', { x: M.izq + 6, y: y(v.limite) + (v.sentido < 0 ? 13 : -5), class: 'pd-eje pd-eje-limite', 'text-anchor': 'start' }, lienzo)
+        .textContent = `Límite ${numero(v.limite, Number.isInteger(v.limite) ? 0 : 1)} ${v.unidad}`;
+    }
+
+    segmentos(serie).forEach(tramo => {
+      svg('polyline', { points: tramo.map(p => `${x(p.t)},${y(p.v)}`).join(' '), class: 'pd-linea' }, lienzo);
+    });
+
+    if (proyeccion) {
+      svg('line', { x1: x(proyeccion.a.t), y1: y(proyeccion.a.v), x2: x(proyeccion.b.t), y2: y(proyeccion.b.v), class: 'pd-proy' }, lienzo);
+      if (proyeccion.cruza) {
+        svg('circle', { cx: x(proyeccion.b.t), cy: y(proyeccion.b.v), r: 4.5, class: 'pd-proy-punto' }, lienzo);
+        const dias = Math.max(1, Math.round(proyeccion.dias));
+        svg('text', { x: x(proyeccion.b.t) - 7, y: y(proyeccion.b.v) + (v.sentido < 0 ? -9 : 16), class: 'pd-eje pd-eje-proy', 'text-anchor': 'end' }, lienzo)
+          .textContent = `~${dias} día${dias === 1 ? '' : 's'}`;
+      }
+    }
+
+    const ultimo = serie[serie.length - 1];
+    svg('circle', { cx: x(ultimo.t), cy: y(ultimo.v), r: 4, class: 'pd-punto' }, lienzo);
+
+    const cruz = svg('line', { y1: M.arr, y2: ALTO - M.aba, class: 'pd-cruz' }, lienzo);
+    const marca = svg('circle', { r: 4.5, class: 'pd-punto pd-marca' }, lienzo);
+    const zona = svg('rect', { x: M.izq, y: M.arr, width: ancho, height: alto, class: 'pd-zona-hover' }, lienzo);
+    const tooltip = crear('div', 'pd-tooltip');
+
+    zona.addEventListener('pointermove', ev => {
+      const caja = lienzo.getBoundingClientRect();
+      const tCursor = tMin + ((ev.clientX - caja.left) / caja.width * ANCHO - M.izq) / ancho * (tMax - tMin);
+      const p = serie.reduce((mejor, q) => (Math.abs(q.t - tCursor) < Math.abs(mejor.t - tCursor) ? q : mejor));
+      cruz.setAttribute('x1', x(p.t));
+      cruz.setAttribute('x2', x(p.t));
+      marca.setAttribute('cx', x(p.t));
+      marca.setAttribute('cy', y(p.v));
+      cont.classList.add('hover');
+
+      const fecha = new Date(p.t);
+      tooltip.innerHTML = '';
+      tooltip.append(
+        crear('div', 'pd-tt-fecha', `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}`),
+        crear('div', 'pd-tt-valor', `${numero(p.v, Math.max(v.decimales, 1))} ${v.unidad}`),
+      );
+      if (p.bajo !== undefined) {
+        tooltip.append(crear('div', 'pd-tt-normal', `Normal: ${numero(p.bajo, v.decimales)} a ${numero(p.alto, v.decimales)} ${v.unidad}`));
+      }
+      const izquierda = x(p.t) / ANCHO * 100;
+      tooltip.style.left = `${izquierda}%`;
+      tooltip.style.transform = izquierda > 60 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)';
+    });
+    zona.addEventListener('pointerleave', () => cont.classList.remove('hover'));
+
+    cont.append(lienzo, tooltip, leyenda(serie.some(p => p.bajo !== undefined), mostrarLimite, !!proyeccion));
+    return cont;
+  }
+
+  function leyenda(banda, limite, proyeccion) {
+    const fila = crear('div', 'pd-leyenda');
+    const item = (clase, texto) => {
+      const el = crear('span', 'pd-ley-item');
+      el.append(crear('span', `pd-ley-sw ${clase}`), crear('span', '', texto));
+      fila.append(el);
+    };
+    item('linea', 'Promedio por hora');
+    if (banda) item('banda', 'Rango normal');
+    if (limite) item('limite', 'Límite');
+    if (proyeccion) item('proy', 'Proyección');
+    return fila;
+  }
+
+  window.predictivoResumen = nodos => {
+    resumen = nodos;
+    if (selId && !resumen.some(n => n.node_id === selId)) { selId = null; detalle = null; }
+    renderLista();
+    if (visible()) {
+      if (selId) pedirDetalle(); else renderDetalle(false);
+    }
+  };
+
+  window.predictivoDetalle = d => {
+    if (d && d.node_id !== selId) return;
+    detalle = d;
+    renderDetalle(false);
+  };
+
+  window.predictivoMostrar = () => {
+    if (!selId && resumen.length) {
+      seleccionar([...resumen].sort((a, b) => orden(a) - orden(b) || a.zona.localeCompare(b.zona))[0].node_id);
+      return;
+    }
+    renderLista();
+    if (selId) pedirDetalle(); else renderDetalle(false);
+  };
+})();

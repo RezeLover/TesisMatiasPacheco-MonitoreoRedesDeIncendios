@@ -7,29 +7,43 @@ services:
     container_name: iot-mosquitto-v4
     volumes:
       - ./docker/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    environment:
+      MQTT_USER: ${MQTT_USER:?Falta MQTT_USER en .env}
+      MQTT_PASSWORD: ${MQTT_PASSWORD:?Falta MQTT_PASSWORD en .env}
+      MQTT_BACKEND_USER: ${MQTT_BACKEND_USER:?Falta MQTT_BACKEND_USER en .env}
+      MQTT_BACKEND_PASSWORD: ${MQTT_BACKEND_PASSWORD:?Falta MQTT_BACKEND_PASSWORD en .env}
+    command: ["sh", "-c", "cd /mosquitto/config && rm -f passwd acl && mosquitto_passwd -b -c passwd \"$$MQTT_USER\" \"$$MQTT_PASSWORD\" && mosquitto_passwd -b passwd \"$$MQTT_BACKEND_USER\" \"$$MQTT_BACKEND_PASSWORD\" && printf 'user %s\\ntopic readwrite cimubb/#\\n\\npattern write cimubb/%%c/sensores\\npattern read cimubb/%%c/ack\\n' \"$$MQTT_BACKEND_USER\" > acl && chown mosquitto:mosquitto passwd acl && chmod 0600 passwd acl && exec mosquitto -c /mosquitto/config/mosquitto.conf"]
     ports:
       - "1883:1883"
     networks:
       - iot-network
     healthcheck:
-      test: ["CMD", "mosquitto_pub", "-h", "localhost", "-t", "healthcheck", "-m", "ok"]
+      test: ["CMD-SHELL", "mosquitto_pub -h localhost -u \"$$MQTT_USER\" -P \"$$MQTT_PASSWORD\" -t healthcheck -m ok"]
       interval: 5s
       timeout: 3s
       retries: 5
+    restart: unless-stopped
 
   backend:
     build:
       context: .
-      dockerfile: docker/Dockerfile.python
+      dockerfile: docker/Dockerfile
     container_name: iot-backend-v4
     command: ["python", "Backend/backend_server.py"]
     environment:
       MQTT_HOST: mosquitto
+      MQTT_USER: ${MQTT_BACKEND_USER:-}
+      MQTT_PASSWORD: ${MQTT_BACKEND_PASSWORD:-}
       DB_HOST: postgres
       DB_PORT: "5432"
-      DB_NAME: cimubb
-      DB_USER: cimubb
-      DB_PASSWORD: cimubb123
+      DB_NAME: ${DB_NAME:-cimubb}
+      DB_USER: ${DB_USER:-cimubb}
+      DB_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env}
+      RETENCION_DIAS: ${RETENCION_DIAS:-90}
+      SENSOR_SIN_LECTURA_S: ${SENSOR_SIN_LECTURA_S:-300}
+      INSPECCION_PIN: ${INSPECCION_PIN:-}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
+      VISOR_PASSWORD: ${VISOR_PASSWORD:-}
     ports:
       - "${WS_PORT:-8766}:8766"
     depends_on:
@@ -41,59 +55,31 @@ services:
       - iot-network
     restart: unless-stopped
 
-  nodo-01:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.python
-    container_name: iot-nodo-01-v4
-    command: ["python", "Simulador/esp32_simulator.py", "--nodo", "1"]
-    environment:
-      MQTT_HOST: mosquitto
-    depends_on:
-      mosquitto:
-        condition: service_healthy
-    networks:
-      - iot-network
-    restart: unless-stopped
-
-  nodo-02:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.python
-    container_name: iot-nodo-02-v4
-    command: ["python", "Simulador/esp32_simulator.py", "--nodo", "2"]
-    environment:
-      MQTT_HOST: mosquitto
-    depends_on:
-      mosquitto:
-        condition: service_healthy
-    networks:
-      - iot-network
-    restart: unless-stopped
-
   dashboard:
-    build:
-      context: .
-      dockerfile: docker/Dockerfile.dashboard
+    image: nginx:1.25-alpine
     container_name: iot-dashboard-v4
+    volumes:
+      - ./Web:/usr/share/nginx/html:ro
+      - ./docker/nginx.conf:/etc/nginx/conf.d/default.conf:ro
     ports:
       - "${DASHBOARD_PORT:-8080}:80"
     depends_on:
       - backend
     networks:
       - iot-network
+    restart: unless-stopped
 
   postgres:
     image: postgres:16-alpine
     container_name: iot-postgres-v4
     environment:
-      POSTGRES_USER: cimubb
-      POSTGRES_PASSWORD: cimubb123
-      POSTGRES_DB: cimubb
+      POSTGRES_USER: ${DB_USER:-cimubb}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Falta DB_PASSWORD en .env}
+      POSTGRES_DB: ${DB_NAME:-cimubb}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U cimubb"]
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER}"]
       interval: 5s
       timeout: 3s
       retries: 5

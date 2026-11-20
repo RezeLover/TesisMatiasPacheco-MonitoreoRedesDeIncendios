@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Inspección de equipo</title>
+  <link rel="stylesheet" href="inspeccion.css?v=1">
+  <script src="inspeccion.js?v=1" defer></script>
+</head>
+<body>
+
+<main class="pagina">
+  <header class="cabecera">
+    <div class="marca">Red de incendio · Inspección</div>
+    <div class="equipo" id="equipo">
+      <div class="equipo-ico" id="equipoIco"></div>
+      <div>
+        <h1 id="equipoNombre">Cargando equipo…</h1>
+        <div class="equipo-tipo" id="equipoTipo"></div>
+      </div>
+    </div>
+  </header>
+
+  <div class="aviso" id="aviso"></div>
+
+  <form class="formulario" id="formulario" novalidate>
+    <section class="bloque">
+      <label class="campo">
+        <span>Tu nombre</span>
+        <input type="text" id="inspector" autocomplete="name" maxlength="64">
+      </label>
+      <label class="campo">
+        <span>PIN de inspector</span>
+        <input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="12">
+      </label>
+    </section>
+
+    <section class="bloque">
+      <h2>Lista de chequeo</h2>
+      <div id="checklist"></div>
+      <label class="falla">
+        <input type="checkbox" id="falla">
+        <span>Marcar como <b>FALLA</b>: el equipo no se puede usar</span>
+      </label>
+    </section>
+
+    <section class="bloque">
+      <h2>Foto del equipo</h2>
+      <label class="boton-foto" for="foto">TOMAR FOTO</label>
+      <input type="file" id="foto" accept="image/*" capture="environment" hidden>
+      <img class="vista-foto" id="vistaFoto" alt="Foto tomada">
+    </section>
+
+    <section class="bloque">
+      <label class="campo">
+        <span>Comentario (opcional)</span>
+        <textarea id="comentario" rows="3" maxlength="500"></textarea>
+      </label>
+    </section>
+
+    <div class="error" id="error"></div>
+    <button type="submit" class="enviar" id="enviar">ENVIAR INSPECCIÓN</button>
+  </form>
+
+  <section class="listo" id="listo">
+    <div class="listo-ico">✓</div>
+    <h2>Inspección registrada</h2>
+    <p id="listoTexto"></p>
+    <button class="enviar" id="otra">REGISTRAR OTRA</button>
+  </section>
+</main>
+
+</body>
+</html>

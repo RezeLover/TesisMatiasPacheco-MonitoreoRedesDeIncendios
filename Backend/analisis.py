@@ -1,0 +1,323 @@
+from collections import defaultdict
+from datetime import datetime, timezone
+from statistics import median
+
+PASO_S = 900
+DIA_S = 86400
+FRANJAS = 96
+
+HISTORIA_DIAS = 28
+MIN_DIAS_NORMAL = 7
+MIN_FRANJAS_DIA = 48
+TENDENCIA_DIAS = 3
+COBERTURA_TENDENCIA = 0.8
+SIN_DATOS_S = 7200
+SERIE_DIAS = 7
+
+ALFA_EWMA = 0.1
+SIGMAS_LIMITE = 4.0
+PERSISTENCIA = 2
+FRACCION_DIA_MALO = 0.25
+MIN_R2 = 0.6
+MAX_DIAS_PROYECCION = 30
+
+FRACCION_FALLAS_DETECTOR = 10 / 1440
+MIN_FRANJAS_DETECTOR = 48
+FRANJAS_GABINETE = 2
+FRACCION_GABINETE = 0.9
+
+LIMITES = {"presion_bar": 1.5, "temperatura": 55.0, "humedad": 20.0, "humo_ppm": 300}
+
+VARIABLES = [
+    {"campo": "presion_bar", "codigo": "PRESION",     "etiqueta": "Presión",     "unidad": "bar", "sentido": -1, "ruido": 0.02, "decimales": 2},
+    {"campo": "temperatura", "codigo": "TEMPERATURA", "etiqueta": "Temperatura", "unidad": "°C",  "sentido": 1,  "ruido": 0.3,  "decimales": 1},
+    {"campo": "humedad",     "codigo": "HUMEDAD",     "etiqueta": "Humedad",     "unidad": "%",   "sentido": -1, "ruido": 1.0,  "decimales": 1},
+    {"campo": "humo_ppm",    "codigo": "HUMO",        "etiqueta": "Humo",        "unidad": "ppm", "sentido": 1,  "ruido": 3.0,  "decimales": 0},
+]
+
+PRIORIDAD = ["tendencia", "anomalia", "normal", "aprendiendo", "sin_datos"]
+
+
+def _texto(valor, decimales):
+    return f"{valor:.{decimales}f}".replace(".", ",")
+
+
+def _texto_limite(valor):
+    return _texto(valor, 0 if float(valor).is_integer() else 1)
+
+
+def _franja(t):
+    return int(t % DIA_S) // PASO_S
+
+
+def _dia(t):
+    return int(t // DIA_S)
+
+
+def _desviacion_robusta(valores):
+    centro = median(valores)
+    return 1.4826 * median(abs(v - centro) for v in valores)
+
+
+def _perfil(puntos):
+    por_franja = defaultdict(list)
+    for t, v in puntos:
+        por_franja[_franja(t)].append(v)
+    medianas = {f: median(vs) for f, vs in por_franja.items()}
+    suave = {}
+    for f in medianas:
+        vecinos = [medianas[(f + d) % FRANJAS] for d in range(-2, 3) if (f + d) % FRANJAS in medianas]
+        suave[f] = sum(vecinos) / len(vecinos)
+    return suave, median(medianas.values())
+
+
+def _residuos(puntos, perfil, general):
+    return [v - perfil.get(_franja(t), general) for t, v in puntos]
+
+
+def _ewma(valores):
+    salida = []
+    actual = None
+    for v in valores:
+        actual = v if actual is None else ALFA_EWMA * v + (1 - ALFA_EWMA) * actual
+        salida.append(actual)
+    return salida
+
+
+def _regresion(xs, ys):
+    n = len(xs)
+    media_x = sum(xs) / n
+    media_y = sum(ys) / n
+    sxx = sum((x - media_x) ** 2 for x in xs)
+    if sxx == 0:
+        return 0.0, 0.0
+    sxy = sum((x - media_x) * (y - media_y) for x, y in zip(xs, ys))
+    pendiente = sxy / sxx
+    syy = sum((y - media_y) ** 2 for y in ys)
+    r2 = (sxy * sxy) / (sxx * syy) if syy > 0 else 0.0
+    return pendiente, r2
+
+
+def _dias_de(puntos):
+    dias = defaultdict(list)
+    for p in puntos:
+        dias[_dia(p[0])].append(p)
+    return [dias[d] for d in sorted(dias)]
+
+
+def _aprender_normal(puntos, var):
+    dias = [d for d in _dias_de(puntos) if len(d) >= MIN_FRANJAS_DIA]
+    if len(dias) < MIN_DIAS_NORMAL:
+        return None, len(dias)
+
+    base = [p for d in dias[:MIN_DIAS_NORMAL] for p in d]
+    perfil, general = _perfil(base)
+    suave_base = _ewma(_residuos(base, perfil, general))
+    limite = max(SIGMAS_LIMITE * _desviacion_robusta(suave_base), var["ruido"])
+
+    aceptados = list(base)
+    actual = suave_base[-1]
+    for dia in dias[MIN_DIAS_NORMAL:]:
+        fuera = 0
+        for residuo in _residuos(dia, perfil, general):
+            actual = ALFA_EWMA * residuo + (1 - ALFA_EWMA) * actual
+            if abs(actual) > limite:
+                fuera += 1
+        if fuera / len(dia) <= FRACCION_DIA_MALO:
+            aceptados.extend(dia)
+
+    perfil, general = _perfil(aceptados)
+    residuos = _residuos(aceptados, perfil, general)
+    return {
+        "perfil":  perfil,
+        "general": general,
+        "limite":  max(SIGMAS_LIMITE * _desviacion_robusta(_ewma(residuos)), var["ruido"]),
+        "banda":   max(3 * _desviacion_robusta(residuos), var["ruido"]),
+    }, len(dias)
+
+
+def _tendencia(puntos, normal, var, limite, ahora):
+    ventana = [p for p in puntos if p[0] > ahora - TENDENCIA_DIAS * DIA_S]
+    esperados = TENDENCIA_DIAS * FRANJAS
+    if len(ventana) < COBERTURA_TENDENCIA * esperados:
+        return None
+
+    xs = [(t - ventana[0][0]) / DIA_S for t, _ in ventana]
+    if normal:
+        centro = normal["general"]
+        ys = [v - normal["perfil"].get(_franja(t), centro) + centro for t, v in ventana]
+    else:
+        ys = [v for _, v in ventana]
+    pendiente, r2 = _regresion(xs, ys)
+
+    ultimas = [v for t, v in ventana if t > ahora - DIA_S]
+    peor = min(ultimas) if var["sentido"] < 0 else max(ultimas)
+    margen = var["sentido"] * (limite - peor)
+
+    resultado = {"pendiente": pendiente, "r2": r2, "peor": peor, "dias": None, "activa": False}
+    if var["sentido"] * pendiente > 0 and margen > 0:
+        resultado["dias"] = margen / abs(pendiente)
+        resultado["activa"] = (r2 >= MIN_R2
+                               and resultado["dias"] <= MAX_DIAS_PROYECCION
+                               and abs(pendiente) * TENDENCIA_DIAS >= 2 * var["ruido"])
+    return resultado
+
+
+def _serie_horaria(puntos, normal, ahora):
+    grupos = defaultdict(list)
+    for t, v in puntos:
+        if t > ahora - SERIE_DIAS * DIA_S:
+            grupos[int(t // 3600) * 3600].append((t, v))
+
+    serie = []
+    for hora in sorted(grupos):
+        valores = [v for _, v in grupos[hora]]
+        fila = {"t": hora, "v": round(sum(valores) / len(valores), 3)}
+        if normal:
+            esperados = [normal["perfil"].get(_franja(t), normal["general"]) for t, _ in grupos[hora]]
+            esperado = sum(esperados) / len(esperados)
+            fila["bajo"] = round(esperado - normal["banda"], 3)
+            fila["alto"] = round(esperado + normal["banda"], 3)
+        serie.append(fila)
+    return serie
+
+
+MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto",
+         "septiembre", "octubre", "noviembre", "diciembre"]
+
+
+def _fecha(t):
+    f = datetime.fromtimestamp(t, timezone.utc).astimezone()
+    return f"{f.day} de {MESES[f.month - 1]}"
+
+
+def _mensaje(var, resultado, ahora):
+    estado = resultado["estado"]
+    etiqueta = var["etiqueta"]
+    unidad = var["unidad"]
+    if estado == "sin_datos":
+        return f"{etiqueta}: sin lecturas en las últimas 2 horas"
+    if estado == "aprendiendo":
+        faltan = resultado["faltan_dias"]
+        return (f"{etiqueta}: aprendiendo qué es normal a cada hora; falta{'n' if faltan != 1 else ''} "
+                f"{faltan} día{'s' if faltan != 1 else ''} de datos")
+    partes = []
+    if estado == "tendencia":
+        verbo = "baja" if var["sentido"] < 0 else "sube"
+        pendiente = _texto(abs(resultado["pendiente_dia"]), max(var["decimales"], 2))
+        limite = _texto_limite(resultado["limite"])
+        dias = max(1, round(resultado["dias_al_limite"]))
+        cuando = "mañana" if dias == 1 else f"el {_fecha(ahora + dias * DIA_S)} ({dias} días)"
+        partes.append(f"{etiqueta}: {verbo} {pendiente} {unidad} por día; a este ritmo llega al límite de {limite} {unidad} {cuando}")
+    if resultado["anomalia"]:
+        partes.append(f"{etiqueta}: está fuera de lo habitual para esta hora del día")
+    return ". ".join(partes) if partes else f"{etiqueta}: dentro de lo habitual para esta hora"
+
+
+def analizar_variable(var, filas, ahora):
+    puntos = [(f["t"], float(f[var["campo"]])) for f in filas if f.get(var["campo"]) is not None and f["t"] <= ahora]
+    limite = LIMITES[var["campo"]]
+    resultado = {
+        "campo": var["campo"], "codigo": var["codigo"], "etiqueta": var["etiqueta"], "unidad": var["unidad"],
+        "decimales": var["decimales"], "sentido": var["sentido"], "limite": limite,
+        "estado": "sin_datos", "anomalia": False, "tendencia": False, "actual": None,
+        "pendiente_dia": None, "dias_al_limite": None, "r2": None, "faltan_dias": None,
+        "serie": [], "proyeccion": [],
+    }
+    if not puntos:
+        return None
+
+    resultado["actual"] = round(puntos[-1][1], 3)
+    entrenamiento = [p for p in puntos if p[0] <= ahora - DIA_S]
+    normal, dias = _aprender_normal(entrenamiento, var)
+    resultado["serie"] = _serie_horaria(puntos, normal, ahora)
+
+    if ahora - puntos[-1][0] > SIN_DATOS_S:
+        resultado["mensaje"] = _mensaje(var, resultado, ahora)
+        return resultado
+
+    resultado["estado"] = "normal" if normal else "aprendiendo"
+    if not normal:
+        resultado["faltan_dias"] = MIN_DIAS_NORMAL - dias
+    else:
+        suave = _ewma(_residuos(puntos, normal["perfil"], normal["general"]))
+        recientes = suave[-PERSISTENCIA:]
+        resultado["anomalia"] = (len(recientes) == PERSISTENCIA
+                                 and all(var["sentido"] * s > normal["limite"] for s in recientes))
+        if resultado["anomalia"]:
+            resultado["estado"] = "anomalia"
+
+    tendencia = _tendencia(puntos, normal, var, limite, ahora)
+    if tendencia:
+        resultado["pendiente_dia"] = round(tendencia["pendiente"], 4)
+        resultado["r2"] = round(tendencia["r2"], 3)
+        if tendencia["activa"]:
+            resultado["tendencia"] = True
+            resultado["estado"] = "tendencia"
+            resultado["dias_al_limite"] = round(tendencia["dias"], 1)
+            ultimo = puntos[-1][0]
+            resultado["proyeccion"] = [
+                {"t": ultimo, "v": round(tendencia["peor"], 3)},
+                {"t": ultimo + int(tendencia["dias"] * DIA_S), "v": limite},
+            ]
+
+    resultado["mensaje"] = _mensaje(var, resultado, ahora)
+    return resultado
+
+
+def _regla_detector(filas, ahora):
+    ultimas = [f for f in filas if ahora - DIA_S < f["t"] <= ahora and f.get("det_total")]
+    if len(ultimas) < MIN_FRANJAS_DETECTOR:
+        return None
+    total = sum(f["det_total"] for f in ultimas)
+    fallas = sum(f["det_fallas"] for f in ultimas)
+    fraccion = fallas / total
+    return {
+        "codigo": "DETECTOR_INTERMITENTE",
+        "etiqueta": "Detector de humo",
+        "activa": fraccion > FRACCION_FALLAS_DETECTOR,
+        "mensaje": f"Detector de humo: {_texto(fraccion * 100, 1)} % de lecturas sin respuesta en 24 h",
+    }
+
+
+def _regla_gabinete(filas, ahora):
+    con_datos = [f for f in filas if f["t"] <= ahora and f.get("gab_total")]
+    if not con_datos:
+        return None
+    completas = [f for f in con_datos if f["t"] + PASO_S <= ahora][-FRANJAS_GABINETE:]
+    en_curso = [f for f in con_datos if f["t"] + PASO_S > ahora]
+    seguidas = (len(completas) == FRANJAS_GABINETE
+                and completas[1]["t"] - completas[0]["t"] == PASO_S
+                and ahora - completas[1]["t"] <= 2 * PASO_S)
+    abierto = (seguidas
+               and all(f["gab_abierto"] / f["gab_total"] >= FRACCION_GABINETE for f in completas + en_curso))
+    return {
+        "codigo": "GABINETE_ABIERTO_PROLONGADO",
+        "etiqueta": "Gabinete",
+        "activa": abierto,
+        "mensaje": "Gabinete: abierto por más de 30 minutos",
+    }
+
+
+def analizar_nodo(filas, ahora):
+    desde = ahora - (HISTORIA_DIAS + 1) * DIA_S
+    filas = [f for f in filas if f["t"] >= desde]
+
+    variables = [r for r in (analizar_variable(v, filas, ahora) for v in VARIABLES) if r]
+    reglas = [r for r in (_regla_detector(filas, ahora), _regla_gabinete(filas, ahora)) if r]
+
+    alertas = []
+    for r in variables:
+        if r["tendencia"]:
+            alertas.append((f"TENDENCIA_{r['codigo']}: {r['mensaje'].split('. ')[0]}", "PREVENTIVA"))
+        if r["anomalia"]:
+            alertas.append((f"ANOMALIA_{r['codigo']}: {r['etiqueta']}: está fuera de lo habitual para esta hora del día", "PREVENTIVA"))
+    for r in reglas:
+        if r["activa"]:
+            alertas.append((f"{r['codigo']}: {r['mensaje']}", "PREVENTIVA"))
+
+    estados = [r["estado"] for r in variables]
+    if any(r["activa"] for r in reglas):
+        estados.append("anomalia")
+    estado = next((e for e in PRIORIDAD if e in estados), "sin_datos")
+    return {"estado": estado, "variables": variables, "reglas": reglas, "alertas": alertas}
