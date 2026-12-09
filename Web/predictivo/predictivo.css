@@ -44,8 +44,6 @@ body:has(.crit-banner.visible) .pred-view.visible { height: calc(100vh - 98px); 
 .pd-pill.ok     .pd-pill-ico { background: var(--ok); }
 .pd-pill.warn   { color: var(--warn); border-color: rgba(224,168,61,.5); }
 .pd-pill.warn   .pd-pill-ico { background: var(--warn); }
-.pd-pill.neutro { color: var(--text-dim); border-color: var(--border-2); }
-.pd-pill.neutro .pd-pill-ico { background: var(--text-dim); }
 .pd-pill.off    { color: var(--text-mute); border-color: var(--border); }
 .pd-pill.off    .pd-pill-ico { background: var(--text-mute); }
 
@@ -60,7 +58,6 @@ body:has(.crit-banner.visible) .pred-view.visible { height: calc(100vh - 98px); 
 .pd-guia-tit { margin-right: 6px; font-weight: 600; }
 .pd-guia-tit.ok { color: var(--ok); }
 .pd-guia-tit.warn { color: var(--warn); }
-.pd-guia-tit.neutro { color: var(--text); }
 
 .pd-reglas { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
 .pd-regla { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--text-dim); }

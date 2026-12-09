@@ -13,7 +13,6 @@
     tendencia:   { texto: 'Tendencia hacia el límite', clase: 'warn',   icono: '!' },
     anomalia:    { texto: 'Fuera de lo normal',        clase: 'warn',   icono: '!' },
     normal:      { texto: 'Normal',                    clase: 'ok',     icono: '✓' },
-    aprendiendo: { texto: 'Aprendiendo',               clase: 'neutro', icono: '…' },
     sin_datos:   { texto: 'Sin datos recientes',       clase: 'off',    icono: '–' },
   };
 
@@ -97,9 +96,8 @@
     const guia = crear('div', 'pd-guia');
     [
       ['ok', 'Normal', 'el valor está dentro de lo habitual para esta hora del día.'],
-      ['warn', 'Fuera de lo normal', 'el valor se aleja de lo habitual aunque todavía no cruce el límite de alarma.'],
+      ['warn', 'Fuera de lo normal', 'el valor se aleja de lo habitual para esta hora o ya supera el límite de operación.'],
       ['warn', 'Tendencia hacia el límite', 'en los últimos 3 días el valor viene subiendo o bajando parejo y, a ese ritmo, cruzará el límite en la fecha indicada.'],
-      ['neutro', 'Aprendiendo', 'el sistema necesita 7 días de datos para saber qué es normal en cada hora.'],
     ].forEach(([clase, titulo, texto]) => {
       const fila = crear('div', 'pd-guia-fila');
       fila.append(crear('b', `pd-guia-tit ${clase}`, titulo), crear('span', '', texto));
