@@ -524,7 +524,7 @@
 
   async function eliminarZona(id) {
     const z = zonaPorId(id);
-    if (!z || !await confirmar(`¿Eliminar «${z.nombre}» del plano?`, '', 'ELIMINAR')) return;
+    if (!z || !await confirmar(`¿Eliminar «${z.nombre}» del plano?`, '', 'Eliminar')) return;
     zonas = zonas.filter(o => o.id !== id);
     if (selId === id) selId = null;
     enviar({ cmd: 'eliminar_zona', id });

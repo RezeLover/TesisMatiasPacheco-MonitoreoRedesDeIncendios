@@ -36,11 +36,11 @@
         crear('div', 'nm-meta', `${u.usuario} · ${ROLES[u.rol] || u.rol} · ${u.activo ? 'Activo' : 'Desactivado'}`),
       );
       const botones = crear('div', 'nm-btns');
-      const editar = crear('button', '', 'EDITAR');
+      const editar = crear('button', '', 'Editar');
       editar.addEventListener('click', () => mostrarFormulario(u));
       botones.append(editar);
       if (u.id !== sesionActual?.id) {
-        const estado = crear('button', u.activo ? 'danger' : '', u.activo ? 'DESACTIVAR' : 'ACTIVAR');
+        const estado = crear('button', u.activo ? 'danger' : '', u.activo ? 'Desactivar' : 'Activar');
         estado.addEventListener('click', () => {
           if (!enviarComando({ cmd: 'cambiar_estado_usuario', id: u.id, activo: !u.activo })) aviso('Sin conexión con el servidor.', true);
         });

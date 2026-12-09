@@ -8,6 +8,9 @@
   const HORA_MS = 3600000;
   const DIA_MS = 86400000;
   const MAX_PROYECCION_MS = 14 * DIA_MS;
+  const HUECO_MS = 6 * HORA_MS;
+  const ANCHO_HUECO = 30;
+  const SEPARACION_ETIQUETAS = 48;
 
   const ESTADOS = {
     tendencia:   { texto: 'Tendencia hacia el límite', clase: 'warn',   icono: '!' },
@@ -19,10 +22,10 @@
   let resumen = [];
   let selId = null;
   let detalle = null;
+  let graficos = 0;
 
-  const origen = n => (n.demo ? 'Demostración' : 'Real');
-  const orden = n => (n.demo ? 1 : 0);
   const visible = () => document.getElementById('viewPred').classList.contains('visible');
+  const ordenados = () => [...resumen].sort((a, b) => a.zona.localeCompare(b.zona));
 
   function svg(tag, atributos, padre) {
     const el = document.createElementNS(SVG_NS, tag);
@@ -57,16 +60,16 @@
   function renderLista() {
     const lista = document.getElementById('predLista');
     lista.innerHTML = '';
-    lista.append(crear('div', 'pd-titulo', 'Nodos analizados'));
+    const cabecera = crear('div', 'lat-cab');
+    cabecera.append(crear('div', 'pd-titulo', 'Nodos analizados'), botonLateral('pred', 'izq'));
+    lista.append(cabecera);
     if (!resumen.length) {
       lista.append(crear('div', 'pd-vacio', 'Todavía no hay mediciones guardadas para analizar.'));
       return;
     }
-    [...resumen].sort((a, b) => orden(a) - orden(b) || a.zona.localeCompare(b.zona)).forEach(n => {
+    ordenados().forEach(n => {
       const boton = crear('button', `pd-nodo${n.node_id === selId ? ' sel' : ''}`);
-      const cabecera = crear('div', 'pd-nodo-cab');
-      cabecera.append(crear('b', '', n.zona), crear('span', 'pd-origen', origen(n)));
-      boton.append(cabecera, crear('div', 'pd-nodo-id', n.node_id), pill(n.estado));
+      boton.append(crear('b', '', n.zona), crear('div', 'pd-nodo-id', n.node_id), pill(n.estado));
       boton.addEventListener('click', () => seleccionar(n.node_id));
       lista.append(boton);
     });
@@ -89,7 +92,7 @@
     const hora = new Date(detalle.actualizado).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     titulo.append(
       crear('h2', 'pd-h2', detalle.zona),
-      crear('div', 'pd-sub', `${detalle.node_id} · ${origen(detalle)} · analizado a las ${hora}`),
+      crear('div', 'pd-sub', `${detalle.node_id}, analizado a las ${hora}`),
     );
     cabecera.append(titulo, pill(detalle.estado));
     main.append(cabecera);
@@ -112,8 +115,14 @@
   function tarjeta(v) {
     const caja = crear('section', 'pd-tarjeta');
     const cabecera = crear('div', 'pd-tarjeta-cab');
-    const actual = v.actual === null ? '' : ` · ${numero(v.actual, v.decimales)} ${v.unidad}`;
-    cabecera.append(crear('h3', 'pd-h3', `${v.etiqueta}${actual}`), pill(v.estado));
+    const titulo = crear('div');
+    titulo.append(crear('h3', 'pd-h3', v.etiqueta));
+    if (v.actual !== null) {
+      const lectura = crear('div', 'pd-lectura');
+      lectura.append(crear('span', 'pd-valor', numero(v.actual, v.decimales)), crear('span', 'pd-unidad', v.unidad));
+      titulo.append(lectura);
+    }
+    cabecera.append(titulo, pill(v.estado));
     caja.append(cabecera);
     if (v.datos.length) {
       const datos = crear('div', 'pd-datos');
@@ -142,6 +151,28 @@
     return salida;
   }
 
+  function tramosConDatos(tiempos, tFinal) {
+    const salida = [];
+    tiempos.forEach(t => {
+      const ultimo = salida[salida.length - 1];
+      if (ultimo && t - ultimo.fin <= HUECO_MS) ultimo.fin = Math.max(ultimo.fin, t);
+      else salida.push({ ini: t, fin: t });
+    });
+    salida[salida.length - 1].fin = Math.max(salida[salida.length - 1].fin, tFinal);
+    salida.forEach(s => { s.fin = Math.max(s.fin, s.ini + HORA_MS); });
+    return salida;
+  }
+
+  function textoHueco(ms) {
+    const dias = Math.round(ms / DIA_MS);
+    if (dias >= 1) return `${dias} día${dias === 1 ? '' : 's'} sin datos`;
+    return `${Math.round(ms / HORA_MS)} h sin datos`;
+  }
+
+  function pasoHoras(pxPorHora) {
+    return [1, 3, 6, 12, 24, 48].find(h => h * pxPorHora >= SEPARACION_ETIQUETAS) || 48;
+  }
+
   function grafico(v) {
     const cont = crear('div', 'pd-graf');
     const serie = v.serie.map(p => ({ ...p, t: p.t * 1000 }));
@@ -150,7 +181,6 @@
       return cont;
     }
 
-    const tMin = serie[0].t;
     const tUltimo = serie[serie.length - 1].t;
     let proyeccion = null;
     if (v.proyeccion.length === 2) {
@@ -159,10 +189,11 @@
       const vFin = a.v + (b.v - a.v) * (tFin - a.t) / (b.t - a.t);
       proyeccion = { a, b: { t: tFin, v: vFin }, cruza: b.t <= tFin, dias: v.dias_al_limite };
     }
+    const tendencia = (v.linea_tendencia || []).map(p => ({ t: p.t * 1000, v: p.v }));
     const pronostico = (v.pronostico || []).map(p => ({ ...p, t: p.t * 1000, futuro: true }));
     const tMax = Math.max(proyeccion ? proyeccion.b.t : tUltimo, pronostico.length ? pronostico[pronostico.length - 1].t : tUltimo);
 
-    const valores = [...serie, ...pronostico].flatMap(p => [p.v, p.bajo, p.alto]).filter(x => x !== undefined);
+    const valores = [...serie, ...pronostico, ...tendencia].flatMap(p => [p.v, p.bajo, p.alto]).filter(x => x !== undefined);
     if (proyeccion) valores.push(proyeccion.a.v, proyeccion.b.v);
     let yMin = Math.min(...valores);
     let yMax = Math.max(...valores);
@@ -175,7 +206,18 @@
 
     const ancho = ANCHO - M.izq - M.der;
     const alto = ALTO - M.arr - M.aba;
-    const x = t => M.izq + (t - tMin) / (tMax - tMin) * ancho;
+    const tiempos = [...new Set([...serie, ...pronostico].map(p => p.t))].sort((a, b) => a - b);
+    const tramos = tramosConDatos(tiempos, tMax);
+    const anchoHueco = tramos.length > 1 ? Math.min(ANCHO_HUECO, ancho * 0.25 / (tramos.length - 1)) : 0;
+    const totalMs = tramos.reduce((suma, s) => suma + s.fin - s.ini, 0);
+    const escala = (ancho - anchoHueco * (tramos.length - 1)) / totalMs;
+    let acumulado = M.izq;
+    tramos.forEach(s => { s.x = acumulado; acumulado += (s.fin - s.ini) * escala + anchoHueco; });
+    const tramoDe = t => tramos.find(s => t <= s.fin) || tramos[tramos.length - 1];
+    const x = t => {
+      const s = tramoDe(t);
+      return s.x + (Math.min(Math.max(t, s.ini), s.fin) - s.ini) * escala;
+    };
     const y = val => M.arr + (yMax - val) / (yMax - yMin) * alto;
 
     const lienzo = svg('svg', { viewBox: `0 0 ${ANCHO} ${ALTO}`, class: 'pd-svg', role: 'img',
@@ -189,15 +231,48 @@
         .textContent = numero(val, decimalesEje);
     }
 
-    const totalDias = (tMax - tMin) / DIA_MS;
-    const saltoDias = totalDias > 10 ? 2 : 1;
-    const primerDia = new Date(tMin);
-    primerDia.setHours(24, 0, 0, 0);
-    for (let t = primerDia.getTime(), i = 0; t < tMax; t += DIA_MS, i++) {
-      if (i % saltoDias) continue;
-      svg('line', { x1: x(t), x2: x(t), y1: M.arr, y2: ALTO - M.aba, class: 'pd-grid' }, lienzo);
-      svg('text', { x: x(t), y: ALTO - 9, class: 'pd-eje', 'text-anchor': 'middle' }, lienzo)
-        .textContent = new Date(t).toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+    const horas = pasoHoras(escala * HORA_MS);
+    const dia = fecha => fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' });
+    const hora = fecha => `${String(fecha.getHours()).padStart(2, '0')}:00`;
+    let bordeEtiqueta = -Infinity;
+    const etiqueta = (px, texto, ancla, clase) => {
+      const largo = texto.length * 6.8;
+      const izquierda = ancla === 'start' ? px : px - largo / 2;
+      if (izquierda < bordeEtiqueta + 8 || izquierda + largo > ANCHO - 2) return;
+      bordeEtiqueta = izquierda + largo;
+      svg('text', { x: px, y: ALTO - 9, class: clase, 'text-anchor': ancla }, lienzo).textContent = texto;
+    };
+    tramos.forEach(s => {
+      const inicio = new Date(s.ini);
+      etiqueta(s.x, inicio.getHours() ? `${dia(inicio)} ${hora(inicio)}` : dia(inicio), 'start', 'pd-eje pd-eje-dia');
+      const marca = new Date(s.ini);
+      marca.setMinutes(0, 0, 0);
+      if (marca.getTime() < s.ini) marca.setHours(marca.getHours() + 1);
+      while (marca.getHours() % Math.min(horas, 24)) marca.setHours(marca.getHours() + 1);
+      for (; marca.getTime() <= s.fin; marca.setHours(marca.getHours() + horas)) {
+        const px = x(marca.getTime());
+        const medianoche = marca.getHours() === 0;
+        svg('line', { x1: px, x2: px, y1: M.arr, y2: ALTO - M.aba, class: medianoche ? 'pd-grid pd-grid-dia' : 'pd-grid' }, lienzo);
+        etiqueta(px, medianoche ? dia(marca) : hora(marca), 'middle', medianoche ? 'pd-eje pd-eje-dia' : 'pd-eje');
+      }
+    });
+
+    if (tramos.length > 1) {
+      const id = `pdRayas${++graficos}`;
+      const patron = svg('pattern', { id, width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' },
+        svg('defs', {}, lienzo));
+      svg('line', { x1: 0, y1: 0, x2: 0, y2: 6, class: 'pd-rayas' }, patron);
+      tramos.slice(1).forEach((s, i) => {
+        const previo = tramos[i];
+        const xHueco = s.x - anchoHueco;
+        svg('rect', { x: xHueco, y: M.arr, width: anchoHueco, height: alto, fill: `url(#${id})`, class: 'pd-hueco' }, lienzo);
+        if (anchoHueco >= 16) {
+          const cx = xHueco + anchoHueco / 2 + 4;
+          const cy = M.arr + alto / 2;
+          svg('text', { x: cx, y: cy, class: 'pd-eje pd-eje-hueco', 'text-anchor': 'middle', transform: `rotate(-90 ${cx} ${cy})` }, lienzo)
+            .textContent = textoHueco(s.ini - previo.fin);
+        }
+      });
     }
 
     segmentos(serie.filter(p => p.bajo !== undefined)).forEach(tramo => {
@@ -226,6 +301,18 @@
       svg('polyline', { points: tramo.map(p => `${x(p.t)},${y(p.v)}`).join(' '), class: 'pd-linea' }, lienzo);
     });
 
+    if (tendencia.length === 2) {
+      const [a, b] = tendencia;
+      const valor = t => a.v + (b.v - a.v) * (t - a.t) / (b.t - a.t);
+      tramos.forEach(s => {
+        const desde = Math.max(a.t, s.ini);
+        const hasta = Math.min(b.t, s.fin);
+        if (desde < hasta) {
+          svg('line', { x1: x(desde), y1: y(valor(desde)), x2: x(hasta), y2: y(valor(hasta)), class: 'pd-tend' }, lienzo);
+        }
+      });
+    }
+
     if (proyeccion) {
       svg('line', { x1: x(proyeccion.a.t), y1: y(proyeccion.a.v), x2: x(proyeccion.b.t), y2: y(proyeccion.b.v), class: 'pd-proy' }, lienzo);
       if (proyeccion.cruza) {
@@ -243,15 +330,15 @@
     const marca = svg('circle', { r: 4.5, class: 'pd-punto pd-marca' }, lienzo);
     const zona = svg('rect', { x: M.izq, y: M.arr, width: ancho, height: alto, class: 'pd-zona-hover' }, lienzo);
     const tooltip = crear('div', 'pd-tooltip');
-    const puntosHover = [...serie, ...pronostico.filter(p => p.t > tUltimo)];
+    const puntosHover = [...serie, ...pronostico.filter(p => p.t > tUltimo)].map(p => ({ ...p, px: x(p.t) }));
 
     zona.addEventListener('pointermove', ev => {
       const caja = lienzo.getBoundingClientRect();
-      const tCursor = tMin + ((ev.clientX - caja.left) / caja.width * ANCHO - M.izq) / ancho * (tMax - tMin);
-      const p = puntosHover.reduce((mejor, q) => (Math.abs(q.t - tCursor) < Math.abs(mejor.t - tCursor) ? q : mejor));
-      cruz.setAttribute('x1', x(p.t));
-      cruz.setAttribute('x2', x(p.t));
-      marca.setAttribute('cx', x(p.t));
+      const pxCursor = (ev.clientX - caja.left) / caja.width * ANCHO;
+      const p = puntosHover.reduce((mejor, q) => (Math.abs(q.px - pxCursor) < Math.abs(mejor.px - pxCursor) ? q : mejor));
+      cruz.setAttribute('x1', p.px);
+      cruz.setAttribute('x2', p.px);
+      marca.setAttribute('cx', p.px);
       marca.setAttribute('cy', y(p.futuro ? (p.bajo + p.alto) / 2 : p.v));
       cont.classList.add('hover');
 
@@ -266,17 +353,17 @@
       if (!p.futuro && p.bajo !== undefined) {
         tooltip.append(crear('div', 'pd-tt-normal', `Normal: ${numero(p.bajo, v.decimales)} a ${numero(p.alto, v.decimales)} ${v.unidad}`));
       }
-      const izquierda = x(p.t) / ANCHO * 100;
+      const izquierda = p.px / ANCHO * 100;
       tooltip.style.left = `${izquierda}%`;
       tooltip.style.transform = izquierda > 60 ? 'translateX(calc(-100% - 12px))' : 'translateX(12px)';
     });
     zona.addEventListener('pointerleave', () => cont.classList.remove('hover'));
 
-    cont.append(lienzo, tooltip, leyenda(serie.some(p => p.bajo !== undefined), mostrarLimite, !!proyeccion, pronostico.length > 0));
+    cont.append(lienzo, tooltip, leyenda(serie.some(p => p.bajo !== undefined), mostrarLimite, !!proyeccion, pronostico.length > 0, tendencia.length === 2));
     return cont;
   }
 
-  function leyenda(banda, limite, proyeccion, futuro) {
+  function leyenda(banda, limite, proyeccion, futuro, tendencia) {
     const fila = crear('div', 'pd-leyenda');
     const item = (clase, texto) => {
       const el = crear('span', 'pd-ley-item');
@@ -286,6 +373,7 @@
     item('linea', 'Promedio por hora');
     if (banda) item('banda', 'Rango normal');
     if (futuro) item('futura', 'Esperado próximas 24 h');
+    if (tendencia) item('tend', 'Tendencia');
     if (limite) item('limite', 'Límite');
     if (proyeccion) item('proy', 'Proyección');
     return fila;
@@ -308,7 +396,7 @@
 
   window.predictivoMostrar = () => {
     if (!selId && resumen.length) {
-      seleccionar([...resumen].sort((a, b) => orden(a) - orden(b) || a.zona.localeCompare(b.zona))[0].node_id);
+      seleccionar(ordenados()[0].node_id);
       return;
     }
     renderLista();

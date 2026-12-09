@@ -7,15 +7,15 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <script>try { if (localStorage.getItem('tema') === 'claro') document.documentElement.dataset.tema = 'claro'; } catch (e) {}</script>
-  <link rel="stylesheet" href="monitoreo/dashboard.css?v=26">
-  <link rel="stylesheet" href="mapa/mapa.css?v=12">
-  <link rel="stylesheet" href="predictivo/predictivo.css?v=5">
+  <link rel="stylesheet" href="monitoreo/dashboard.css?v=27">
+  <link rel="stylesheet" href="mapa/mapa.css?v=13">
+  <link rel="stylesheet" href="predictivo/predictivo.css?v=6">
   <script src="monitoreo/sweetalert2.all.min.js?v=11.14.5" defer></script>
-  <script src="monitoreo/dashboard.js?v=30" defer></script>
-  <script src="monitoreo/usuarios.js?v=3" defer></script>
+  <script src="monitoreo/dashboard.js?v=31" defer></script>
+  <script src="monitoreo/usuarios.js?v=4" defer></script>
   <script src="mapa/qrcode.js?v=2" defer></script>
-  <script src="mapa/mapa.js?v=20" defer></script>
-  <script src="predictivo/predictivo.js?v=7" defer></script>
+  <script src="mapa/mapa.js?v=21" defer></script>
+  <script src="predictivo/predictivo.js?v=8" defer></script>
 </head>
 <body>
 
@@ -31,7 +31,7 @@
     </button>
     <div>
       <div class="hdr-title">Supervisión de Red de Incendio</div>
-      <div class="hdr-sub">Continuidad operativa · CIMUBB</div>
+      <div class="hdr-sub">Continuidad operativa en CIMUBB</div>
     </div>
     <div class="menu-usuario" id="menuUsuario">
       <div class="mu-cabecera">
@@ -64,9 +64,9 @@
     </div>
   </div>
   <nav class="hdr-tabs">
-    <button class="hdr-tab active" id="tabPanel" onclick="mostrarVista('panel')">PANEL</button>
-    <button class="hdr-tab" id="tabMapa" onclick="mostrarVista('mapa')">MAPA</button>
-    <button class="hdr-tab" id="tabPred" onclick="mostrarVista('predictivo')">PREDICTIVO</button>
+    <button class="hdr-tab active" id="tabPanel" onclick="mostrarVista('panel')">Panel</button>
+    <button class="hdr-tab" id="tabMapa" onclick="mostrarVista('mapa')">Mapa</button>
+    <button class="hdr-tab" id="tabPred" onclick="mostrarVista('predictivo')">Predictivo</button>
   </nav>
   <div class="hdr-readout">
     <div class="ro">
@@ -89,6 +89,9 @@
 <div class="layout" id="viewPanel">
 
   <div class="sidebar-left">
+    <div class="lat-cab" id="latIzq">
+      <span class="lat-lamp" id="rielEstado"></span>
+    </div>
     <div class="state-panel" id="statePanel">
       <div class="sp-top">
         <span class="sp-lamp"></span>
@@ -100,16 +103,16 @@
     <button class="btn-reconocer" id="btnReconocer" onclick="reconocerAlarma()">RECONOCER ALARMA</button>
 
     <div class="control-section">
-      <button class="btn-file solo-admin" onclick="abrirGestionNodos()">GESTIONAR NODOS</button>
-      <button class="btn-action solo-admin" id="btnProbarAlarma" onclick="probarAlarma()" title="Hace sonar la alarma unos segundos en todas las pantallas, sin registrar una alerta">PROBAR ALARMA</button>
-      <button class="btn-action" onclick="limpiarPantalla()" title="Solo limpia la pantalla: el historial queda guardado">LIMPIAR PANTALLA</button>
+      <button class="btn-file solo-admin" onclick="abrirGestionNodos()">Gestionar nodos</button>
+      <button class="btn-action solo-admin" id="btnProbarAlarma" onclick="probarAlarma()" title="Hace sonar la alarma unos segundos en todas las pantallas, sin registrar una alerta">Probar alarma</button>
+      <button class="btn-action" onclick="limpiarPantalla()" title="Solo limpia la pantalla: el historial queda guardado">Limpiar pantalla</button>
     </div>
 
     <div class="stats-box">
       <div class="stat-row"><span>Paquetes</span><span id="sPkts">0</span></div>
       <div class="stat-row"><span>Alertas</span><span id="sAlerts">0</span></div>
-      <div class="stat-row"><span>Nodos online</span><span id="sNodos">0</span></div>
-      <div class="stat-row"><span>Últ. alerta</span><span id="sLastAlert">—</span></div>
+      <div class="stat-row"><span>Nodos en línea</span><span id="sNodos">0</span></div>
+      <div class="stat-row"><span>Última alerta</span><span id="sLastAlert">—</span></div>
     </div>
   </div>
 
@@ -118,10 +121,13 @@
   </div>
 
   <div class="sidebar-right">
+    <div class="lat-cab der" id="latDer">
+      <div class="el-title">Registro de alertas</div>
+      <span class="lat-cuenta" id="rielAlertas"></span>
+    </div>
     <div class="event-log">
-      <div class="el-title">Registro de Alertas</div>
       <div class="el-list" id="eventLogList"></div>
-      <button class="el-toggle" id="elToggle" onclick="alternarRegistro()" style="display:none">VER TODOS</button>
+      <button class="el-toggle" id="elToggle" onclick="alternarRegistro()" style="display:none">Ver todos</button>
     </div>
   </div>
 
@@ -162,7 +168,7 @@
       <input type="password" id="loginClave" autocomplete="current-password">
     </label>
     <div class="login-error" id="loginError"></div>
-    <button type="submit" class="login-boton">INGRESAR</button>
+    <button type="submit" class="login-boton">Ingresar</button>
   </form>
 </div>
 
@@ -173,13 +179,13 @@
 <div class="modal-overlay" id="nodeModal">
   <div class="modal">
     <div class="modal-head">
-      <div class="modal-title">Gestión de Nodos</div>
+      <div class="modal-title">Gestión de nodos</div>
       <button class="modal-close" onclick="cerrarGestionNodos()">X</button>
     </div>
     <div class="modal-body">
       <div class="nm-aviso" id="nmAviso"></div>
       <div class="nm-list" id="nmList"></div>
-      <button class="nm-nuevo" id="nmNuevo" onclick="prepararNodoNuevo()">+ PREPARAR NODO NUEVO</button>
+      <button class="nm-nuevo" id="nmNuevo" onclick="prepararNodoNuevo()">+ Preparar nodo nuevo</button>
       <div class="nm-form" id="nmForm">
         <div class="nm-form-title" id="nmFormTitle"></div>
         <label class="nm-field" id="nmIdCampo">
@@ -196,8 +202,8 @@
         </div>
         <div class="nm-error" id="nmError"></div>
         <div class="nm-actions">
-          <button class="nm-save" id="nmSave" onclick="guardarFormularioNodo()">GUARDAR</button>
-          <button class="nm-cancel" onclick="ocultarFormularioNodo()">CANCELAR</button>
+          <button class="nm-save" id="nmSave" onclick="guardarFormularioNodo()">Guardar</button>
+          <button class="nm-cancel" onclick="ocultarFormularioNodo()">Cancelar</button>
         </div>
       </div>
     </div>
@@ -235,7 +241,7 @@
         </label>
         <div class="nm-error" id="pfError"></div>
         <div class="nm-actions">
-          <button type="submit" class="nm-save" id="pfGuardar">CAMBIAR CLAVE</button>
+          <button type="submit" class="nm-save" id="pfGuardar">Cambiar clave</button>
         </div>
       </form>
     </div>
@@ -245,13 +251,13 @@
 <div class="modal-overlay" id="usuariosModal">
   <div class="modal">
     <div class="modal-head">
-      <div class="modal-title">Gestión de Usuarios</div>
+      <div class="modal-title">Gestión de usuarios</div>
       <button class="modal-close" onclick="cerrarUsuarios()">X</button>
     </div>
     <div class="modal-body">
       <div class="nm-aviso" id="usAviso"></div>
       <div class="nm-list" id="usLista"></div>
-      <button class="nm-nuevo" id="usNuevo" onclick="nuevoUsuario()">+ NUEVO USUARIO</button>
+      <button class="nm-nuevo" id="usNuevo" onclick="nuevoUsuario()">+ Nuevo usuario</button>
       <div class="nm-form" id="usForm">
         <div class="nm-form-title" id="usTitulo"></div>
         <label class="nm-field">
@@ -275,8 +281,8 @@
         </label>
         <div class="nm-error" id="usError"></div>
         <div class="nm-actions">
-          <button class="nm-save" id="usGuardar" onclick="guardarUsuario()">GUARDAR</button>
-          <button class="nm-cancel" onclick="ocultarFormularioUsuario()">CANCELAR</button>
+          <button class="nm-save" id="usGuardar" onclick="guardarUsuario()">Guardar</button>
+          <button class="nm-cancel" onclick="ocultarFormularioUsuario()">Cancelar</button>
         </div>
       </div>
     </div>

@@ -44,7 +44,6 @@ UMBRAL_PRESION = analisis.LIMITES["presion_bar"]
 UMBRAL_HUMO    = analisis.LIMITES["humo_ppm"]
 
 ANALISIS_CADA_S   = 60
-PREFIJO_DEMO      = "Demo-"
 EDAD_ATRASADA_S   = 10
 CIERRE_ALERTA_S   = {"umbral": 30, "sistema": 0, "analisis": 1800}
 
@@ -438,7 +437,7 @@ def msg_analisis_resumen() -> str:
     nodos = []
     for r in ultimo_analisis.values():
         nodos.append({
-            "node_id": r["node_id"], "zona": r["zona"], "demo": r["demo"],
+            "node_id": r["node_id"], "zona": r["zona"],
             "estado": r["estado"], "actualizado": r["actualizado"],
             "variables": [{k: v[k] for k in ("campo", "etiqueta", "estado", "mensaje")} for v in r["variables"]],
         })
@@ -470,14 +469,16 @@ def ejecutar_analisis() -> list:
     global ultimo_analisis
     eventos = []
     nuevos = {}
+    ahora = time.time()
     ventana = (analisis.HISTORIA_DIAS + 1) * analisis.DIA_S
     for info in db.nodos_con_mediciones(analisis.HISTORIA_DIAS + 1):
         nid = info["node_id"]
-        demo = nid.startswith(PREFIJO_DEMO)
-        referencia = info["ultima"] if demo else time.time()
-        zona = f"Demostración {nid[-2:]}" if demo else nodos_registro.get(nid, {}).get("zona", nid)
-        resultado = analisis.analizar_nodo(db.serie_15min(nid, referencia - ventana), referencia)
-        nuevos[nid] = {"node_id": nid, "zona": zona, "demo": demo, "actualizado": ahora_iso(), **resultado}
+        if nid not in nodos_registro:
+            eventos += actualizar_episodios(nid, "analisis", [], {"zona": nid})
+            continue
+        zona = nodos_registro[nid]["zona"] or nid
+        resultado = analisis.analizar_nodo(db.serie_15min(nid, ahora - ventana), ahora)
+        nuevos[nid] = {"node_id": nid, "zona": zona, "actualizado": ahora_iso(), **resultado}
         eventos += actualizar_episodios(nid, "analisis", resultado["alertas"], {"zona": zona})
     ultimo_analisis = nuevos
     return eventos

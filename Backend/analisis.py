@@ -205,8 +205,9 @@ def _tendencia(puntos, normal, var, limite, ahora):
     peor = min(ultimas) if var["sentido"] < 0 else max(ultimas)
     margen = var["sentido"] * (limite - peor)
 
+    base = sum(ys) / len(ys) - pendiente * sum(xs) / len(xs)
     resultado = {"pendiente": pendiente, "r2": r2, "peor": peor, "dias": None, "activa": False,
-                 "ventana": dias_ventana, "margen": margen,
+                 "ventana": dias_ventana, "margen": margen, "inicio": ventana[0][0], "base": base,
                  "clara": r2 >= MIN_R2 and abs(pendiente) * dias_ventana >= 2 * var["ruido"]}
     if var["sentido"] * pendiente > 0 and margen > 0:
         resultado["dias"] = margen / abs(pendiente)
@@ -327,7 +328,7 @@ def analizar_variable(var, filas, ahora):
         "estado": "sin_datos", "anomalia": False, "tendencia": False, "actual": None,
         "pendiente_dia": None, "dias_al_limite": None, "r2": None,
         "rango": None, "datos": [],
-        "serie": [], "proyeccion": [], "pronostico": [],
+        "serie": [], "proyeccion": [], "pronostico": [], "linea_tendencia": [],
     }
     if not puntos:
         return None
@@ -362,6 +363,13 @@ def analizar_variable(var, filas, ahora):
     if tendencia:
         resultado["pendiente_dia"] = round(tendencia["pendiente"], 4)
         resultado["r2"] = round(tendencia["r2"], 3)
+        if tendencia["clara"]:
+            inicio = tendencia["inicio"]
+            fin = puntos[-1][0]
+            resultado["linea_tendencia"] = [
+                {"t": inicio, "v": round(tendencia["base"], 3)},
+                {"t": fin, "v": round(tendencia["base"] + tendencia["pendiente"] * (fin - inicio) / DIA_S, 3)},
+            ]
         if tendencia["activa"]:
             resultado["tendencia"] = True
             resultado["estado"] = "tendencia"

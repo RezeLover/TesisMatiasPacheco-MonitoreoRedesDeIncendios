@@ -1,9 +1,9 @@
 .hdr-tabs { display: flex; align-items: stretch; margin-left: 26px; margin-right: auto; }
 .hdr-tab {
-  background: none; border: none; border-bottom: 2px solid transparent;
-  padding: 0 16px; cursor: pointer;
-  font-size: 12px; font-weight: 700; font-family: var(--mono);
-  letter-spacing: 1.2px; color: var(--text-mute); transition: color .15s, border-color .15s;
+  background: none; border: none; border-bottom: 3px solid transparent;
+  padding: 0 18px; cursor: pointer;
+  font-size: 15px; font-weight: 600; font-family: var(--sans);
+  color: var(--text-mute); transition: color .15s, border-color .15s;
 }
 .hdr-tab:hover { color: var(--text-dim); }
 .hdr-tab.active { color: var(--text); border-bottom-color: var(--accent); }

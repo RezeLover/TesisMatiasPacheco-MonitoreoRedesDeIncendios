@@ -14,7 +14,7 @@ Docker Desktop (Windows o macOS) o Docker Engine con Compose (Linux).
 2. Crear el archivo de configuración: `Copy-Item .env.example .env` (PowerShell) o `cp .env.example .env`.
 3. Editar `.env` y reemplazar cada valor `cambiar_por_...`. Sin `DB_PASSWORD` y las credenciales MQTT los contenedores no arrancan.
 4. `docker compose up -d --build`
-5. Abrir http://localhost:8080 e ingresar con el usuario `admin` y la clave definida en `ADMIN_PASSWORD`. Desde GESTIONAR USUARIOS se crean las cuentas de cada persona.
+5. Abrir http://localhost:8080 e ingresar con el usuario `admin` y la clave definida en `ADMIN_PASSWORD`. Desde el menú de la llama → **Gestionar usuarios** se crean las cuentas de cada persona.
 
 ## Usuarios y roles
 
@@ -44,11 +44,13 @@ Al presionar el ícono de la llama (arriba a la izquierda) se abre el menú de u
 ## Servicios
 
 - `mosquitto`: broker MQTT con usuario, clave y permisos por nodo (puerto 1883).
-- `backend`: recibe las lecturas, detecta alertas, corre el análisis predictivo cada minuto, atiende el dashboard (WebSocket 8766) y los formularios de inspección.
+- `backend`: recibe las lecturas, detecta alertas, corre el análisis predictivo cada minuto (solo de los nodos registrados en Gestionar nodos), atiende el dashboard (WebSocket 8766) y los formularios de inspección.
 - `postgres`: tablas `usuarios`, `nodos`, `mediciones`, `alertas`, `mapa_zonas` y `revisiones`. No expone puerto.
 - `dashboard`: Nginx publicando la carpeta `Web/` tal cual (no necesita imagen propia) y reenviando `/ws/` al WebSocket del backend, de modo que el navegador y el celular solo necesitan el puerto del dashboard.
 
-El botón PROBAR ALARMA (solo administrador) hace sonar la alarma unos segundos en todas las pantallas sin registrar una alerta.
+El botón **Probar alarma** (solo administrador) hace sonar la alarma unos segundos en todas las pantallas sin registrar una alerta.
+
+Los paneles laterales del Panel y la lista de nodos del Predictivo se esconden con el botón de flecha de su borde; cada navegador recuerda cómo quedaron. Si aparece una alarma crítica nueva, el panel izquierdo se vuelve a abrir para mostrar **Reconocer alarma**. En los gráficos del Predictivo los períodos largos sin lecturas se muestran como una franja angosta ("N días sin datos"), para que los datos existentes ocupen el ancho del gráfico.
 
 ## Carpetas
 
@@ -62,4 +64,4 @@ Fuera de este repositorio: el firmware de los nodos y la guía de instalación d
 
 ## Nodos físicos
 
-Cada nodo necesita un `config.h` (copiar `Firmware/config.h.example`) con la red WiFi, la IP del servidor y el `MQTT_USER`/`MQTT_PASSWORD` del `.env`. El `NODE_ID` de cada nodo debe ser único, porque el broker lo usa para limitar en qué canal puede publicar. Los nodos se registran solos la primera vez que publican; desde GESTIONAR NODOS se les asigna zona y sensores, y desde MAPA → MODO EDICIÓN se ubican en el plano.
+Cada nodo necesita un `config.h` (copiar `Firmware/config.h.example`) con la red WiFi, la IP del servidor y el `MQTT_USER`/`MQTT_PASSWORD` del `.env`. El `NODE_ID` de cada nodo debe ser único, porque el broker lo usa para limitar en qué canal puede publicar. Los nodos se registran solos la primera vez que publican; desde **Gestionar nodos** se les asigna zona y sensores, y desde Mapa → MODO EDICIÓN se ubican en el plano. Al eliminar un nodo deja de aparecer en el Panel y en el Predictivo, pero sus mediciones quedan guardadas hasta cumplir `RETENCION_DIAS`.

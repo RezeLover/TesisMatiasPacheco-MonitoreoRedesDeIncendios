@@ -62,6 +62,43 @@ let alarmaSilenciada = false;
 let sesionActual = null;
 
 const ROLES = { admin: 'Administrador', operador: 'Operador' };
+const TEXTO_NIVEL = { CRITICO: 'Crítico', ADVERTENCIA: 'Advertencia', PREVENTIVA: 'Preventiva', OK: 'Normal' };
+const FLECHAS = { izq: 'M15 6l-6 6 6 6', der: 'M9 6l6 6-6 6' };
+let lateralesCerrados = leerLaterales();
+
+function leerLaterales() {
+  try { return JSON.parse(localStorage.getItem('laterales')) || {}; } catch (e) { return {}; }
+}
+
+function marcarBotonLateral(boton) {
+  const cerrado = !!lateralesCerrados[boton.dataset.lateral];
+  boton.title = cerrado ? 'Mostrar panel' : 'Esconder panel';
+  boton.setAttribute('aria-expanded', String(!cerrado));
+}
+
+function aplicarLaterales() {
+  const panel = document.getElementById('viewPanel');
+  panel.classList.toggle('cerrado-izq', !!lateralesCerrados.izq);
+  panel.classList.toggle('cerrado-der', !!lateralesCerrados.der);
+  document.getElementById('viewPred').classList.toggle('cerrado-lista', !!lateralesCerrados.pred);
+  document.querySelectorAll('[data-lateral]').forEach(marcarBotonLateral);
+}
+
+function alternarLateral(lado, cerrar = !lateralesCerrados[lado]) {
+  lateralesCerrados[lado] = cerrar;
+  try { localStorage.setItem('laterales', JSON.stringify(lateralesCerrados)); } catch (e) {}
+  aplicarLaterales();
+}
+
+function botonLateral(lado, direccion) {
+  const boton = crear('button', 'lat-btn');
+  boton.type = 'button';
+  boton.dataset.lateral = lado;
+  boton.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="${FLECHAS[direccion]}"/></svg>`;
+  boton.addEventListener('click', () => alternarLateral(lado));
+  marcarBotonLateral(boton);
+  return boton;
+}
 
 function nivelDe(p) {
   const n = (p.nivel || '').toUpperCase();
@@ -199,9 +236,9 @@ function actualizarTarjeta(node) {
   e.zona.textContent = node.zona || '—';
   e.hora.textContent = textoUltimaLectura(node);
   e.nivel.textContent =
-    node.nivel === 'crit' ? 'CRÍTICO' :
-    node.nivel === 'warn' ? 'ADVERTENCIA' :
-    node.nivel === 'offline' ? (node.latest ? 'OFFLINE' : 'ESPERANDO') : 'OK';
+    node.nivel === 'crit' ? 'Crítico' :
+    node.nivel === 'warn' ? 'Advertencia' :
+    node.nivel === 'offline' ? (node.latest ? 'Sin conexión' : 'Esperando') : 'Normal';
 
   const cfg = configNodos.get(node.id);
   const has = k => !cfg || !Array.isArray(cfg.sensores) || !cfg.sensores.length || cfg.sensores.includes(k);
@@ -344,11 +381,18 @@ function recalcularGlobal() {
   }
   sp.className   = `state-panel ${estado}`;
   mark.className = `hdr-mark ${estado}`;
+  document.getElementById('rielEstado').className = `lat-lamp ${estado}`;
+  const cuenta = document.getElementById('rielAlertas');
+  cuenta.textContent = critIds.length + warnZonas.length || '';
+  cuenta.className = `lat-cuenta ${critIds.length ? 'crit' : 'warn'}`;
 
   const newCrit = critIds.filter(id => !criticosPrevios.has(id));
   if (critIds.length) {
     modoCritico(true);
-    if (newCrit.length) seleccionarNodo(newCrit[0]);
+    if (newCrit.length) {
+      seleccionarNodo(newCrit[0]);
+      if (lateralesCerrados.izq) alternarLateral('izq', false);
+    }
   } else {
     modoCritico(false);
   }
@@ -574,7 +618,7 @@ function dibujarRegistro() {
 
   if (registroAlertas.length > REGISTRO_VISIBLE) {
     toggle.style.display = '';
-    toggle.textContent = registroExpandido ? 'VER MENOS' : `VER TODOS (${registroAlertas.length})`;
+    toggle.textContent = registroExpandido ? 'Ver menos' : `Ver todos (${registroAlertas.length})`;
   } else {
     toggle.style.display = 'none';
   }
@@ -596,8 +640,8 @@ function dibujarRegistro() {
     const fecha = e.creado_en ? new Date(e.creado_en) : null;
     const ts = fecha ? `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${fecha.toLocaleTimeString('es-CL', { hourCycle: 'h23' })}` : '—';
     const zona = e.zona || '—';
-    const estado = [e.resuelta_en ? 'Resuelta' : 'Activa'];
-    if (e.reconocida_en) estado.push(e.reconocida_por ? `Reconocida por ${escapar(e.reconocida_por)}` : 'Reconocida');
+    let estado = e.resuelta_en ? 'Resuelta' : 'Activa';
+    if (e.reconocida_en) estado += e.reconocida_por ? `, reconocida por ${escapar(e.reconocida_por)}` : ', reconocida';
 
     row.innerHTML = `
       <div class="el-head">
@@ -605,12 +649,12 @@ function dibujarRegistro() {
           <div class="el-time">${ts}</div>
           <div class="el-src" title="${escapar(e.node_id || '')}">${escapar(zona)}</div>
         </div>
-        <span class="el-badge ${cssClase}">${nivel}</span>
+        <span class="el-badge ${cssClase}">${TEXTO_NIVEL[nivel] || escapar(nivel)}</span>
       </div>
       <div class="el-details">
         ${(e.alertas || []).map(a => `<div class="el-item">${textoAlerta(a, e)}</div>`).join('')}
       </div>
-      <div class="el-estado">${estado.join(' · ')}</div>
+      <div class="el-estado">${estado}</div>
     `;
 
     container.appendChild(row);
@@ -661,8 +705,8 @@ function dibujarListaNodos() {
         <div class="nm-meta"></div>
       </div>
       <div class="nm-btns">
-        <button>EDITAR</button>
-        <button class="danger">ELIMINAR</button>
+        <button>Editar</button>
+        <button class="danger">Eliminar</button>
       </div>`;
     const sens = (cfg.sensores || []).map(id => sensorPorId(id)?.corto || id).join(' · ') || 'sin sensores';
     row.querySelector('.nm-id').textContent = cfg.zona;
@@ -692,7 +736,7 @@ function mostrarFormularioNodo(cfg) {
   document.querySelectorAll('#nmSensores input').forEach(chk => {
     chk.checked = cfg ? (cfg.sensores || []).includes(chk.value) : true;
   });
-  document.getElementById('nmSave').textContent = cfg ? 'GUARDAR CAMBIOS' : 'GUARDAR NODO';
+  document.getElementById('nmSave').textContent = cfg ? 'Guardar cambios' : 'Guardar nodo';
   document.getElementById('nmError').textContent = '';
   document.getElementById('nmNuevo').style.display = 'none';
 
@@ -753,7 +797,7 @@ async function confirmar(titulo, texto, boton) {
     icon: 'warning',
     showCancelButton: true,
     confirmButtonText: boton,
-    cancelButtonText: 'CANCELAR',
+    cancelButtonText: 'Cancelar',
     reverseButtons: true,
     focusCancel: true,
     buttonsStyling: false,
@@ -768,7 +812,7 @@ async function confirmar(titulo, texto, boton) {
 async function eliminarNodo(id) {
   const cfg = configNodos.get(id);
   const nombre = cfg ? `«${cfg.zona}»` : id;
-  if (!await confirmar(`¿Eliminar ${nombre}?`, `${id}. Si sigue encendido, volverá a aparecer al enviar datos.`, 'ELIMINAR')) return;
+  if (!await confirmar(`¿Eliminar ${nombre}?`, `${id}. Si sigue encendido, volverá a aparecer al enviar datos.`, 'Eliminar')) return;
   if (idEnEdicion === id) ocultarFormularioNodo();
   enviarComando({ cmd: 'eliminar_nodo', node_id: id });
   avisoGestion(`Eliminado: ${cfg ? cfg.zona : id}`);
@@ -837,9 +881,9 @@ function actualizarEnlace(state) {
   ro.classList.remove('live');
   if (state === 'connected') {
     ro.classList.add('live');
-    txt.textContent = 'ACTIVO';
+    txt.textContent = 'Activo';
   } else if (state === 'disconnected') {
-    txt.textContent = 'CAÍDO';
+    txt.textContent = 'Caído';
   } else {
     txt.textContent = '···';
   }
@@ -849,6 +893,9 @@ document.addEventListener('click', habilitarAudio, { once: true });
 document.addEventListener('DOMContentLoaded', () => {
   dibujarSelectorSensores();
   mostrarTema();
+  document.getElementById('latIzq').prepend(botonLateral('izq', 'izq'));
+  document.getElementById('latDer').prepend(botonLateral('der', 'der'));
+  aplicarLaterales();
   const overlay = document.getElementById('nodeModal');
   overlay.addEventListener('click', (ev) => { if (ev.target === overlay) cerrarGestionNodos(); });
   document.getElementById('loginForm').addEventListener('submit', enviarLogin);
