@@ -86,24 +86,13 @@
 
     const cabecera = crear('div', 'pd-cab');
     const titulo = crear('div');
-    const hora = new Date(detalle.actualizado).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' });
+    const hora = new Date(detalle.actualizado).toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
     titulo.append(
       crear('h2', 'pd-h2', detalle.zona),
       crear('div', 'pd-sub', `${detalle.node_id} · ${origen(detalle)} · analizado a las ${hora}`),
     );
     cabecera.append(titulo, pill(detalle.estado));
     main.append(cabecera);
-    const guia = crear('div', 'pd-guia');
-    [
-      ['ok', 'Normal', 'el valor está dentro de lo habitual para esta hora del día.'],
-      ['warn', 'Fuera de lo normal', 'el valor se aleja de lo habitual para esta hora o ya supera el límite de operación.'],
-      ['warn', 'Tendencia hacia el límite', 'en los últimos 3 días el valor viene subiendo o bajando parejo y, a ese ritmo, cruzará el límite en la fecha indicada.'],
-    ].forEach(([clase, titulo, texto]) => {
-      const fila = crear('div', 'pd-guia-fila');
-      fila.append(crear('b', `pd-guia-tit ${clase}`, titulo), crear('span', '', texto));
-      guia.append(fila);
-    });
-    main.append(guia);
 
     if (detalle.reglas.length) {
       const reglas = crear('div', 'pd-reglas');
@@ -125,7 +114,12 @@
     const cabecera = crear('div', 'pd-tarjeta-cab');
     const actual = v.actual === null ? '' : ` · ${numero(v.actual, v.decimales)} ${v.unidad}`;
     cabecera.append(crear('h3', 'pd-h3', `${v.etiqueta}${actual}`), pill(v.estado));
-    caja.append(cabecera, crear('div', 'pd-mensaje', v.mensaje));
+    caja.append(cabecera);
+    if (v.datos.length) {
+      const datos = crear('div', 'pd-datos');
+      v.datos.forEach(d => datos.append(crear('span', d.alerta ? 'pd-chip alerta' : 'pd-chip', d.texto)));
+      caja.append(datos);
+    }
     caja.append(grafico(v));
     return caja;
   }
@@ -165,9 +159,10 @@
       const vFin = a.v + (b.v - a.v) * (tFin - a.t) / (b.t - a.t);
       proyeccion = { a, b: { t: tFin, v: vFin }, cruza: b.t <= tFin, dias: v.dias_al_limite };
     }
-    const tMax = proyeccion ? proyeccion.b.t : tUltimo;
+    const pronostico = (v.pronostico || []).map(p => ({ ...p, t: p.t * 1000, futuro: true }));
+    const tMax = Math.max(proyeccion ? proyeccion.b.t : tUltimo, pronostico.length ? pronostico[pronostico.length - 1].t : tUltimo);
 
-    const valores = serie.flatMap(p => [p.v, p.bajo, p.alto]).filter(x => x !== undefined);
+    const valores = [...serie, ...pronostico].flatMap(p => [p.v, p.bajo, p.alto]).filter(x => x !== undefined);
     if (proyeccion) valores.push(proyeccion.a.v, proyeccion.b.v);
     let yMin = Math.min(...valores);
     let yMax = Math.max(...valores);
@@ -211,6 +206,16 @@
       svg('polygon', { points: [...arriba, ...abajo].join(' '), class: 'pd-banda' }, lienzo);
     });
 
+    if (pronostico.length) {
+      const arriba = pronostico.map(p => `${x(p.t)},${y(p.alto)}`);
+      const abajo = pronostico.slice().reverse().map(p => `${x(p.t)},${y(p.bajo)}`);
+      svg('polygon', { points: [...arriba, ...abajo].join(' '), class: 'pd-banda-futura' }, lienzo);
+      const xAhora = x(pronostico[0].t);
+      svg('line', { x1: xAhora, x2: xAhora, y1: M.arr, y2: ALTO - M.aba, class: 'pd-ahora' }, lienzo);
+      svg('text', { x: xAhora + 4, y: M.arr + 9, class: 'pd-eje pd-eje-ahora', 'text-anchor': 'start' }, lienzo)
+        .textContent = 'ahora';
+    }
+
     if (mostrarLimite) {
       svg('line', { x1: M.izq, x2: ANCHO - M.der, y1: y(v.limite), y2: y(v.limite), class: 'pd-limite' }, lienzo);
       svg('text', { x: M.izq + 6, y: y(v.limite) + (v.sentido < 0 ? 13 : -5), class: 'pd-eje pd-eje-limite', 'text-anchor': 'start' }, lienzo)
@@ -238,24 +243,27 @@
     const marca = svg('circle', { r: 4.5, class: 'pd-punto pd-marca' }, lienzo);
     const zona = svg('rect', { x: M.izq, y: M.arr, width: ancho, height: alto, class: 'pd-zona-hover' }, lienzo);
     const tooltip = crear('div', 'pd-tooltip');
+    const puntosHover = [...serie, ...pronostico.filter(p => p.t > tUltimo)];
 
     zona.addEventListener('pointermove', ev => {
       const caja = lienzo.getBoundingClientRect();
       const tCursor = tMin + ((ev.clientX - caja.left) / caja.width * ANCHO - M.izq) / ancho * (tMax - tMin);
-      const p = serie.reduce((mejor, q) => (Math.abs(q.t - tCursor) < Math.abs(mejor.t - tCursor) ? q : mejor));
+      const p = puntosHover.reduce((mejor, q) => (Math.abs(q.t - tCursor) < Math.abs(mejor.t - tCursor) ? q : mejor));
       cruz.setAttribute('x1', x(p.t));
       cruz.setAttribute('x2', x(p.t));
       marca.setAttribute('cx', x(p.t));
-      marca.setAttribute('cy', y(p.v));
+      marca.setAttribute('cy', y(p.futuro ? (p.bajo + p.alto) / 2 : p.v));
       cont.classList.add('hover');
 
       const fecha = new Date(p.t);
       tooltip.innerHTML = '';
-      tooltip.append(
-        crear('div', 'pd-tt-fecha', `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}`),
-        crear('div', 'pd-tt-valor', `${numero(p.v, Math.max(v.decimales, 1))} ${v.unidad}`),
-      );
-      if (p.bajo !== undefined) {
+      tooltip.append(crear('div', 'pd-tt-fecha', `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`));
+      if (p.futuro) {
+        tooltip.append(crear('div', 'pd-tt-valor', `Esperado: ${numero(p.bajo, v.decimales)} a ${numero(p.alto, v.decimales)} ${v.unidad}`));
+      } else {
+        tooltip.append(crear('div', 'pd-tt-valor', `${numero(p.v, Math.max(v.decimales, 1))} ${v.unidad}`));
+      }
+      if (!p.futuro && p.bajo !== undefined) {
         tooltip.append(crear('div', 'pd-tt-normal', `Normal: ${numero(p.bajo, v.decimales)} a ${numero(p.alto, v.decimales)} ${v.unidad}`));
       }
       const izquierda = x(p.t) / ANCHO * 100;
@@ -264,11 +272,11 @@
     });
     zona.addEventListener('pointerleave', () => cont.classList.remove('hover'));
 
-    cont.append(lienzo, tooltip, leyenda(serie.some(p => p.bajo !== undefined), mostrarLimite, !!proyeccion));
+    cont.append(lienzo, tooltip, leyenda(serie.some(p => p.bajo !== undefined), mostrarLimite, !!proyeccion, pronostico.length > 0));
     return cont;
   }
 
-  function leyenda(banda, limite, proyeccion) {
+  function leyenda(banda, limite, proyeccion, futuro) {
     const fila = crear('div', 'pd-leyenda');
     const item = (clase, texto) => {
       const el = crear('span', 'pd-ley-item');
@@ -277,6 +285,7 @@
     };
     item('linea', 'Promedio por hora');
     if (banda) item('banda', 'Rango normal');
+    if (futuro) item('futura', 'Esperado próximas 24 h');
     if (limite) item('limite', 'Límite');
     if (proyeccion) item('proy', 'Proyección');
     return fila;

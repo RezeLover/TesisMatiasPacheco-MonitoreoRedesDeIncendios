@@ -11,7 +11,9 @@ DIAS_MARGEN = 7
 EVALUACION_S = 6 * 3600
 MIN_COBERTURA = 0.75
 TENDENCIA_DIAS = 3
+TENDENCIA_MAX_DIAS = 7
 COBERTURA_TENDENCIA = 0.8
+PRONOSTICO_H = 24
 SIN_DATOS_S = 7200
 SERIE_DIAS = 7
 
@@ -28,6 +30,7 @@ FRANJAS_GABINETE = 2
 FRACCION_GABINETE = 0.9
 
 LIMITES = {"presion_bar": 1.5, "temperatura": 55.0, "humedad": 20.0, "humo_ppm": 300}
+RANGO_FISICO = {"presion_bar": (0, None), "humedad": (0, 100), "humo_ppm": (0, None)}
 
 VARIABLES = [
     {"campo": "presion_bar", "codigo": "PRESION",     "etiqueta": "Presión",     "unidad": "bar", "sentido": -1, "ruido": 0.02, "margen": 0.1,  "decimales": 2},
@@ -51,6 +54,24 @@ def _franja(t):
     return int(t % DIA_S) // PASO_S
 
 
+def _acotar(campo, valor):
+    minimo, maximo = RANGO_FISICO.get(campo, (None, None))
+    if minimo is not None:
+        valor = max(minimo, valor)
+    if maximo is not None:
+        valor = min(maximo, valor)
+    return valor
+
+
+def _esperado(normal, t):
+    return normal["perfil"][_franja(t)]
+
+
+def _rango_esperado(normal, var, esperado):
+    return (round(_acotar(var["campo"], esperado - normal["banda"]), 3),
+            round(_acotar(var["campo"], esperado + normal["banda"]), 3))
+
+
 def _desviacion_robusta(valores):
     centro = median(valores)
     return 1.4826 * median(abs(v - centro) for v in valores)
@@ -65,7 +86,21 @@ def _perfil(puntos):
     for f in medianas:
         vecinos = [medianas[(f + d) % FRANJAS] for d in range(-2, 3) if (f + d) % FRANJAS in medianas]
         suave[f] = sum(vecinos) / len(vecinos)
-    return suave, median(medianas.values())
+    return _completar(suave), median(medianas.values()), set(medianas)
+
+
+def _completar(perfil):
+    conocidas = sorted(perfil)
+    completo = dict(perfil)
+    for f in range(FRANJAS):
+        if f in perfil:
+            continue
+        antes = max((c for c in conocidas if c < f), default=conocidas[-1])
+        despues = min((c for c in conocidas if c > f), default=conocidas[0])
+        hasta_antes = (f - antes) % FRANJAS
+        hasta_despues = (despues - f) % FRANJAS
+        completo[f] = (perfil[antes] * hasta_despues + perfil[despues] * hasta_antes) / (hasta_antes + hasta_despues)
+    return completo
 
 
 def _residuos(puntos, perfil, general):
@@ -119,7 +154,7 @@ def _aprender_normal(puntos, var):
     if not _cubre_el_dia(base):
         return None
 
-    perfil, general = _perfil(base)
+    perfil, general, _ = _perfil(base)
     suave_base = _ewma(_residuos(base, perfil, general))
     limite = max(SIGMAS_LIMITE * _desviacion_robusta(suave_base), var["ruido"], _margen(var, base))
 
@@ -134,41 +169,73 @@ def _aprender_normal(puntos, var):
         if fuera / len(dia) <= FRACCION_DIA_MALO:
             aceptados.extend(dia)
 
-    perfil, general = _perfil(aceptados)
+    perfil, general, conocidas = _perfil(aceptados)
     residuos = _residuos(aceptados, perfil, general)
     margen = _margen(var, aceptados)
     return {
-        "perfil":  perfil,
-        "general": general,
+        "perfil":    perfil,
+        "general":   general,
+        "conocidas": conocidas,
         "limite":  max(SIGMAS_LIMITE * _desviacion_robusta(_ewma(residuos)), var["ruido"], margen),
         "banda":   max(3 * _desviacion_robusta(residuos), var["ruido"], margen),
     }
 
 
-def _tendencia(puntos, normal, var, limite, ahora):
+def _ventana_tendencia(puntos, ahora):
     ventana = [p for p in puntos if p[0] > ahora - TENDENCIA_DIAS * DIA_S]
-    if not normal or len(ventana) < COBERTURA_TENDENCIA * TENDENCIA_DIAS * FRANJAS:
+    if len(ventana) >= COBERTURA_TENDENCIA * TENDENCIA_DIAS * FRANJAS:
+        return ventana, TENDENCIA_DIAS
+    ventana = [p for p in puntos if p[0] > ahora - TENDENCIA_MAX_DIAS * DIA_S]
+    if len(ventana) >= FRANJAS and ventana[-1][0] - ventana[0][0] >= TENDENCIA_DIAS * DIA_S:
+        return ventana, TENDENCIA_MAX_DIAS
+    return None, None
+
+
+def _tendencia(puntos, normal, var, limite, ahora):
+    ventana, dias_ventana = _ventana_tendencia(puntos, ahora)
+    if not normal or not ventana:
         return None
 
     xs = [(t - ventana[0][0]) / DIA_S for t, _ in ventana]
     centro = normal["general"]
-    ys = [v - normal["perfil"].get(_franja(t), centro) + centro for t, v in ventana]
+    ys = [v - _esperado(normal, t) + centro for t, v in ventana]
     pendiente, r2 = _regresion(xs, ys)
 
-    ultimas = [v for t, v in ventana if t > ahora - DIA_S]
+    ultimas = [v for t, v in ventana if t > ahora - DIA_S] or [ventana[-1][1]]
     peor = min(ultimas) if var["sentido"] < 0 else max(ultimas)
     margen = var["sentido"] * (limite - peor)
 
-    resultado = {"pendiente": pendiente, "r2": r2, "peor": peor, "dias": None, "activa": False}
+    resultado = {"pendiente": pendiente, "r2": r2, "peor": peor, "dias": None, "activa": False,
+                 "ventana": dias_ventana, "margen": margen,
+                 "clara": r2 >= MIN_R2 and abs(pendiente) * dias_ventana >= 2 * var["ruido"]}
     if var["sentido"] * pendiente > 0 and margen > 0:
         resultado["dias"] = margen / abs(pendiente)
-        resultado["activa"] = (r2 >= MIN_R2
-                               and resultado["dias"] <= MAX_DIAS_PROYECCION
-                               and abs(pendiente) * TENDENCIA_DIAS >= 2 * var["ruido"])
+        resultado["activa"] = resultado["clara"] and resultado["dias"] <= MAX_DIAS_PROYECCION
     return resultado
 
 
-def _serie_horaria(puntos, normal, ahora):
+def _texto_tendencia(var, tendencia):
+    pendiente = tendencia["pendiente"]
+    if abs(pendiente) * tendencia["ventana"] < 2 * var["ruido"]:
+        return "Tendencia: estable"
+    if not tendencia["clara"]:
+        return "Tendencia: sin dirección clara"
+    verbo = "sube" if pendiente > 0 else "baja"
+    return f"Tendencia: {verbo} {_texto(abs(pendiente), max(var['decimales'], 2))} {var['unidad']}/día"
+
+
+def _pronostico(normal, var, ahora):
+    inicio = int(ahora // 3600) * 3600
+    salida = []
+    for h in range(PRONOSTICO_H + 1):
+        t = inicio + h * 3600
+        esperado = sum(_esperado(normal, t + i * PASO_S) for i in range(3600 // PASO_S)) / (3600 // PASO_S)
+        bajo, alto = _rango_esperado(normal, var, esperado)
+        salida.append({"t": t, "bajo": bajo, "alto": alto})
+    return salida
+
+
+def _serie_horaria(puntos, normal, var, ahora):
     grupos = defaultdict(list)
     for t, v in puntos:
         if t > ahora - SERIE_DIAS * DIA_S:
@@ -179,10 +246,8 @@ def _serie_horaria(puntos, normal, ahora):
         valores = [v for _, v in grupos[hora]]
         fila = {"t": hora, "v": round(sum(valores) / len(valores), 3)}
         if normal:
-            esperados = [normal["perfil"].get(_franja(t), normal["general"]) for t, _ in grupos[hora]]
-            esperado = sum(esperados) / len(esperados)
-            fila["bajo"] = round(esperado - normal["banda"], 3)
-            fila["alto"] = round(esperado + normal["banda"], 3)
+            esperados = [_esperado(normal, t) for t, _ in grupos[hora]]
+            fila["bajo"], fila["alto"] = _rango_esperado(normal, var, sum(esperados) / len(esperados))
         serie.append(fila)
     return serie
 
@@ -220,9 +285,37 @@ def _mensaje(var, resultado, ahora, con_perfil):
         return ". ".join(partes)
     if _sobre_el_limite(var, resultado):
         return f"{etiqueta}: fuera del límite de operación de {_texto_limite(resultado['limite'])} {unidad}"
-    if con_perfil:
+    if con_perfil and resultado["rango"]:
+        bajo, alto = resultado["rango"]
+        if resultado["actual"] > alto:
+            return f"{etiqueta}: sobre lo habitual para esta hora"
+        if resultado["actual"] < bajo:
+            return f"{etiqueta}: bajo lo habitual para esta hora"
         return f"{etiqueta}: dentro de lo habitual para esta hora"
     return f"{etiqueta}: dentro de los límites de operación"
+
+
+def _datos(var, resultado, tendencia, ahora):
+    datos = []
+    unidad = var["unidad"]
+    if resultado["rango"]:
+        bajo, alto = resultado["rango"]
+        texto = f"Habitual a esta hora: {_texto(bajo, var['decimales'])} a {_texto(alto, var['decimales'])} {unidad}"
+        if resultado["actual"] > alto:
+            texto += " (ahora por encima)"
+        elif resultado["actual"] < bajo:
+            texto += " (ahora por debajo)"
+        datos.append({"texto": texto, "alerta": resultado["anomalia"]})
+    if tendencia:
+        datos.append({"texto": _texto_tendencia(var, tendencia), "alerta": resultado["tendencia"]})
+    limite = f"{_texto_limite(resultado['limite'])} {unidad}"
+    if _sobre_el_limite(var, resultado):
+        datos.append({"texto": f"Fuera del límite de {limite}", "alerta": True})
+    elif resultado["tendencia"]:
+        dias = max(1, round(resultado["dias_al_limite"]))
+        cuando = "mañana" if dias == 1 else f"el {_fecha(ahora + dias * DIA_S)} ({dias} días)"
+        datos.append({"texto": f"Llega al límite de {limite} {cuando}", "alerta": True})
+    return datos
 
 
 def analizar_variable(var, filas, ahora):
@@ -233,7 +326,8 @@ def analizar_variable(var, filas, ahora):
         "decimales": var["decimales"], "sentido": var["sentido"], "limite": limite,
         "estado": "sin_datos", "anomalia": False, "tendencia": False, "actual": None,
         "pendiente_dia": None, "dias_al_limite": None, "r2": None,
-        "serie": [], "proyeccion": [],
+        "rango": None, "datos": [],
+        "serie": [], "proyeccion": [], "pronostico": [],
     }
     if not puntos:
         return None
@@ -242,14 +336,14 @@ def analizar_variable(var, filas, ahora):
     fin_entrenamiento = ahora - EVALUACION_S
     entrenamiento = [p for p in puntos if fin_entrenamiento - HISTORIA_DIAS * DIA_S < p[0] <= fin_entrenamiento]
     normal = _aprender_normal(entrenamiento, var)
-    resultado["serie"] = _serie_horaria(puntos, normal, ahora)
+    resultado["serie"] = _serie_horaria(puntos, normal, var, ahora)
 
     if ahora - puntos[-1][0] > SIN_DATOS_S:
         resultado["mensaje"] = _mensaje(var, resultado, ahora, normal is not None)
         return resultado
 
     resultado["estado"] = "normal"
-    if normal and _franja(puntos[-1][0]) in normal["perfil"]:
+    if normal and _franja(puntos[-1][0]) in normal["conocidas"]:
         suave = _ewma(_residuos(puntos, normal["perfil"], normal["general"]))
         recientes = suave[-PERSISTENCIA:]
         resultado["anomalia"] = (len(recientes) == PERSISTENCIA
@@ -258,6 +352,11 @@ def analizar_variable(var, filas, ahora):
             resultado["estado"] = "anomalia"
     if _sobre_el_limite(var, resultado):
         resultado["estado"] = "anomalia"
+
+    if normal:
+        bajo, alto = _rango_esperado(normal, var, _esperado(normal, puntos[-1][0]))
+        resultado["rango"] = [round(bajo, 3), round(alto, 3)]
+        resultado["pronostico"] = _pronostico(normal, var, ahora)
 
     tendencia = _tendencia(puntos, normal, var, limite, ahora)
     if tendencia:
@@ -273,6 +372,7 @@ def analizar_variable(var, filas, ahora):
                 {"t": ultimo + int(tendencia["dias"] * DIA_S), "v": limite},
             ]
 
+    resultado["datos"] = _datos(var, resultado, tendencia, ahora)
     resultado["mensaje"] = _mensaje(var, resultado, ahora, normal is not None)
     return resultado
 
@@ -307,7 +407,7 @@ def _regla_gabinete(filas, ahora):
         "codigo": "GABINETE_ABIERTO_PROLONGADO",
         "etiqueta": "Gabinete",
         "activa": abierto,
-        "mensaje": "Gabinete: abierto por más de 30 minutos",
+        "mensaje": "Gabinete: abierto por más de 30 minutos" if abierto else "Gabinete: sin aperturas prolongadas",
     }
 
 

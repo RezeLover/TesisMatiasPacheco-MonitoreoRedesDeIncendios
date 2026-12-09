@@ -350,7 +350,7 @@
     const cabecera = crear('div', 'ms-insp-cab');
     cabecera.append(
       crear('b', '', ESTADOS_REVISION[r.estado] || r.estado),
-      crear('span', '', `${fecha.toLocaleDateString('es-CL')} ${fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit' })}`),
+      crear('span', '', `${fecha.toLocaleDateString('es-CL')} ${fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}`),
     );
     fila.append(cabecera, crear('div', 'ms-insp-quien', r.inspector));
 
@@ -477,6 +477,7 @@
     const lecturas = crear('div', 'ms-lect');
     z.node_ids.forEach(id => {
       lecturas.append(crear('div', 'ms-lect-nodo', `${id}  ·  ${ESTADOS[nivelDeNodo(id)].toUpperCase()}`));
+      lecturas.append(crear('div', 'ms-lect-hora', textoUltimaLectura(nodos.get(id))));
 
       const p = nodos.get(id)?.latest;
       if (!p) {
@@ -521,9 +522,9 @@
     if (input && !input.disabled) { input.focus(); input.select(); }
   }
 
-  function eliminarZona(id) {
+  async function eliminarZona(id) {
     const z = zonaPorId(id);
-    if (!z || !confirm(`¿Eliminar "${z.nombre}" del plano?`)) return;
+    if (!z || !await confirmar(`¿Eliminar «${z.nombre}» del plano?`, '', 'ELIMINAR')) return;
     zonas = zonas.filter(o => o.id !== id);
     if (selId === id) selId = null;
     enviar({ cmd: 'eliminar_zona', id });
@@ -635,7 +636,7 @@
   }
 
   function onKey(ev) {
-    if (!document.getElementById('viewMapa').classList.contains('visible')) return;
+    if (!document.getElementById('viewMapa').classList.contains('visible') || Swal.isVisible()) return;
     if (['INPUT', 'SELECT', 'TEXTAREA'].includes(ev.target.tagName)) return;
 
     if (ev.key === 'Escape') seleccionar(null);

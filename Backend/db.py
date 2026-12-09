@@ -101,6 +101,18 @@ def _vaciar_pendientes():
 def _crear_tablas():
     with conn.cursor() as cursor:
         cursor.execute("""
+            CREATE TABLE IF NOT EXISTS usuarios (
+                id SERIAL PRIMARY KEY,
+                usuario VARCHAR(32) NOT NULL UNIQUE,
+                nombre VARCHAR(64) NOT NULL,
+                clave_hash TEXT NOT NULL,
+                rol VARCHAR(16) NOT NULL CHECK (rol IN ('admin', 'operador')),
+                activo BOOLEAN NOT NULL DEFAULT TRUE,
+                creado_en TIMESTAMPTZ DEFAULT now(),
+                actualizado_en TIMESTAMPTZ DEFAULT now()
+            )
+        """)
+        cursor.execute("""
             CREATE TABLE IF NOT EXISTS alertas (
                 id SERIAL PRIMARY KEY,
                 node_id VARCHAR(64),
@@ -127,6 +139,10 @@ def _crear_tablas():
         cursor.execute("ALTER TABLE alertas ADD COLUMN IF NOT EXISTS origen VARCHAR(12) NOT NULL DEFAULT 'umbral'")
         cursor.execute("ALTER TABLE alertas ADD COLUMN IF NOT EXISTS resuelta_en TIMESTAMPTZ")
         cursor.execute("ALTER TABLE alertas ADD COLUMN IF NOT EXISTS reconocida_en TIMESTAMPTZ")
+        cursor.execute("""
+            ALTER TABLE alertas ADD COLUMN IF NOT EXISTS reconocida_por INT
+            REFERENCES usuarios (id) ON UPDATE CASCADE ON DELETE RESTRICT
+        """)
         if primera_migracion:
             cursor.execute("UPDATE alertas SET resuelta_en = creado_en")
         quitar_datos_simulados(cursor)
@@ -190,8 +206,12 @@ def _crear_tablas():
                 creado_en TIMESTAMPTZ DEFAULT now()
             )
         """)
+        cursor.execute("""
+            ALTER TABLE revisiones ADD COLUMN IF NOT EXISTS usuario_id INT
+            REFERENCES usuarios (id) ON UPDATE CASCADE ON DELETE RESTRICT
+        """)
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_revisiones_zona ON revisiones (zona_id, creado_en DESC)")
-    print("[DB] Tablas 'alertas', 'mediciones', 'nodos', 'mapa_zonas' y 'revisiones' verificadas")
+    print("[DB] Tablas 'usuarios', 'alertas', 'mediciones', 'nodos', 'mapa_zonas' y 'revisiones' verificadas")
 
 
 def _correr(sql: str, params: tuple, error: str, devolver: bool = False):
@@ -271,11 +291,13 @@ def alertas_abiertas() -> list:
     return [{"id": r[0], "node_id": r[1], "origen": r[2], "alertas": r[3] or []} for r in filas]
 
 
-def reconocer_criticas():
-    _ejecutar("""
-        UPDATE alertas SET reconocida_en = now()
+def reconocer_criticas(usuario_id: int) -> list:
+    filas = _consultar("""
+        UPDATE alertas SET reconocida_en = now(), reconocida_por = %s
         WHERE resuelta_en IS NULL AND nivel = 'CRITICO' AND reconocida_en IS NULL
-    """, (), "No se pudo reconocer la alarma")
+        RETURNING id
+    """, (usuario_id,), "No se pudo reconocer la alarma")
+    return [f[0] for f in filas]
 
 
 def alarma_silenciada() -> bool:
@@ -300,14 +322,15 @@ def obtener_alertas(limite: int = 50) -> list:
     columnas = ["id", "node_id", "zona", "nivel", "alertas"] + LECTURAS + [
         "origen", "creado_en", "resuelta_en", "reconocida_en"]
     filas = _consultar(f"""
-        SELECT {', '.join(columnas)}
-        FROM alertas
-        ORDER BY creado_en DESC
+        SELECT {', '.join('a.' + c for c in columnas)}, u.nombre
+        FROM alertas a
+        LEFT JOIN usuarios u ON u.id = a.reconocida_por
+        ORDER BY a.creado_en DESC
         LIMIT %s
     """, (limite,), "No se pudieron obtener alertas")
     alertas = []
     for fila in filas:
-        alerta = dict(zip(columnas, fila))
+        alerta = dict(zip(columnas + ["reconocida_por"], fila))
         alerta["alertas"] = alerta["alertas"] or []
         for campo in ("creado_en", "resuelta_en", "reconocida_en"):
             alerta[campo] = _iso(alerta[campo])
@@ -412,9 +435,9 @@ def eliminar_zona(zona_id: str):
 
 def guardar_revision(r: dict) -> bool:
     return _ejecutar("""
-        INSERT INTO revisiones (zona_id, zona_nombre, tipo, inspector, estado, checklist, comentario, foto)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-    """, (r["zona_id"], r["zona_nombre"], r["tipo"], r["inspector"], r["estado"],
+        INSERT INTO revisiones (zona_id, zona_nombre, tipo, usuario_id, inspector, estado, checklist, comentario, foto)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (r["zona_id"], r["zona_nombre"], r["tipo"], r["usuario_id"], r["inspector"], r["estado"],
           json.dumps(r["checklist"], ensure_ascii=False), r["comentario"], psycopg2.Binary(r["foto"])),
         "No se pudo guardar la revisión") is True
 
@@ -446,3 +469,60 @@ def obtener_revisiones(zona_id: str, limite: int = 20) -> list:
 def obtener_foto(revision_id: int):
     filas = _consultar("SELECT foto FROM revisiones WHERE id = %s", (revision_id,), "No se pudo obtener la foto")
     return base64.b64encode(bytes(filas[0][0])).decode() if filas else None
+
+
+COLUMNAS_USUARIO = ["id", "usuario", "nombre", "rol", "activo"]
+
+
+def _usuario_donde(condicion: str, valor):
+    filas = _consultar(f"SELECT {', '.join(COLUMNAS_USUARIO)}, clave_hash FROM usuarios WHERE {condicion} = %s",
+                       (valor,), "No se pudo buscar el usuario")
+    return dict(zip(COLUMNAS_USUARIO + ["clave_hash"], filas[0])) if filas else None
+
+
+def buscar_usuario(usuario: str):
+    return _usuario_donde("usuario", usuario)
+
+
+def usuario_por_id(usuario_id: int):
+    return _usuario_donde("id", usuario_id)
+
+
+def contar_usuarios():
+    filas = _consultar("SELECT count(*) FROM usuarios", (), "No se pudieron contar los usuarios")
+    return filas[0][0] if filas else None
+
+
+def admins_activos() -> int:
+    filas = _consultar("SELECT count(*) FROM usuarios WHERE rol = 'admin' AND activo", (),
+                       "No se pudieron contar los administradores")
+    return filas[0][0] if filas else 0
+
+
+def obtener_usuarios() -> list:
+    filas = _consultar(f"SELECT {', '.join(COLUMNAS_USUARIO)} FROM usuarios ORDER BY NOT activo, nombre", (),
+                       "No se pudieron obtener los usuarios")
+    return [dict(zip(COLUMNAS_USUARIO, f)) for f in filas]
+
+
+def crear_usuario(usuario: str, nombre: str, rol: str, clave_hash: str) -> bool:
+    return _ejecutar("INSERT INTO usuarios (usuario, nombre, rol, clave_hash) VALUES (%s, %s, %s, %s)",
+                     (usuario, nombre, rol, clave_hash), "No se pudo crear el usuario") is True
+
+
+def editar_usuario(usuario_id: int, nombre: str, rol: str, clave_hash) -> bool:
+    return _ejecutar("""
+        UPDATE usuarios
+        SET nombre = %s, rol = %s, clave_hash = COALESCE(%s, clave_hash), actualizado_en = now()
+        WHERE id = %s
+    """, (nombre, rol, clave_hash, usuario_id), "No se pudo editar el usuario") is True
+
+
+def cambiar_clave(usuario_id: int, clave_hash: str) -> bool:
+    return _ejecutar("UPDATE usuarios SET clave_hash = %s, actualizado_en = now() WHERE id = %s",
+                     (clave_hash, usuario_id), "No se pudo cambiar la clave") is True
+
+
+def cambiar_estado_usuario(usuario_id: int, activo: bool) -> bool:
+    return _ejecutar("UPDATE usuarios SET activo = %s, actualizado_en = now() WHERE id = %s",
+                     (activo, usuario_id), "No se pudo cambiar el estado del usuario") is True

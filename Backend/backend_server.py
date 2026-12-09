@@ -1,10 +1,10 @@
 import asyncio
 import base64
 import binascii
-import hmac
 import json
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -21,6 +21,7 @@ except ImportError:
     from websockets import serve as _ws_serve
 
 import analisis
+import claves
 import db
 
 MQTT_HOST      = os.getenv("MQTT_HOST", "localhost")
@@ -42,20 +43,19 @@ UMBRAL_HUM     = analisis.LIMITES["humedad"]
 UMBRAL_PRESION = analisis.LIMITES["presion_bar"]
 UMBRAL_HUMO    = analisis.LIMITES["humo_ppm"]
 
-ANALISIS_CADA_S   = 900
+ANALISIS_CADA_S   = 60
 PREFIJO_DEMO      = "Demo-"
 EDAD_ATRASADA_S   = 10
 CIERRE_ALERTA_S   = {"umbral": 30, "sistema": 0, "analisis": 1800}
 
 REVISION_DIAS    = 30
-INSPECCION_PIN   = os.getenv("INSPECCION_PIN", "")
-PIN_MAX_FALLOS   = 5
-PIN_BLOQUEO_S    = 300
 FOTO_MAX_BYTES   = 500 * 1024
 COMENTARIO_MAX   = 500
 
 ADMIN_PASSWORD       = os.getenv("ADMIN_PASSWORD", "")
-VISOR_PASSWORD       = os.getenv("VISOR_PASSWORD", "")
+ROLES                = {"admin": "Administrador", "operador": "Operador"}
+PATRON_USUARIO       = re.compile(r"^[a-z0-9._-]{3,32}$")
+CLAVE_MIN            = 8
 SESION_HORAS         = 12
 LOGIN_MAX_FALLOS     = 5
 SENSOR_SIN_LECTURA_S = int(os.getenv("SENSOR_SIN_LECTURA_S", "300"))
@@ -64,8 +64,8 @@ INTENTOS_MAX_IP      = 10
 BLOQUEO_IP_S         = 300
 RETENCION_DIAS       = int(os.getenv("RETENCION_DIAS", "90"))
 
-COMANDOS_ADMIN = {"probar_alarma", "crear_nodo", "editar_nodo", "eliminar_nodo",
-                  "guardar_zona", "eliminar_zona", "reconocer_alarma"}
+COMANDOS_ADMIN = {"probar_alarma", "crear_nodo", "editar_nodo", "eliminar_nodo", "guardar_zona", "eliminar_zona",
+                  "listar_usuarios", "guardar_usuario", "cambiar_estado_usuario"}
 
 CHECKLIST = {
     "extintor": [
@@ -138,9 +138,9 @@ _loop          = None
 
 episodios        = {}
 ultimo_analisis  = {}
-fallos_pin       = {}
 fallos_login     = {}
 sesiones         = {}
+conexiones       = {}
 ultima_lectura   = {}
 alertas_sin_bd   = {}
 _lock_episodios  = threading.Lock()
@@ -611,7 +611,7 @@ def _on_disconnect(client, userdata, flags, rc, properties):
     print(f"[MQTT] Desconectado del broker (rc={rc})")
 
 
-async def atender_comando(cmd: dict, ws):
+async def atender_comando(cmd: dict, ws, sesion: dict):
     accion = cmd.get("cmd")
 
     if accion == "probar_alarma":
@@ -649,7 +649,7 @@ async def atender_comando(cmd: dict, ws):
                 await broadcast(msg_mapa_config())
 
     elif accion == "cerrar_sesion":
-        sesiones.pop(cmd.get("token"), None)
+        sesiones.pop(sesion["token"], None)
 
     elif accion == "guardar_zona":
         zona = sanear_zona(cmd.get("zona"))
@@ -667,8 +667,32 @@ async def atender_comando(cmd: dict, ws):
             await broadcast(msg_mapa_config())
 
     elif accion == "reconocer_alarma":
-        await en_hilo(db.reconocer_criticas)
+        ids = await en_hilo(db.reconocer_criticas, sesion["usuario_id"])
+        if ids:
+            print(f"[ALARMA] Reconocida por {sesion['usuario']}")
+            await broadcast(json.dumps({"type": "alertas_reconocidas", "ids": ids, "reconocida_en": ahora_iso(),
+                                        "reconocida_por": sesion["nombre"]}))
         await broadcast(await en_hilo(msg_alarma))
+
+    elif accion == "listar_usuarios":
+        await enviar_usuarios(ws)
+
+    elif accion in ("guardar_usuario", "cambiar_estado_usuario"):
+        funcion = guardar_usuario if accion == "guardar_usuario" else cambiar_estado_usuario
+        error, usuario_id = await en_hilo(funcion, cmd, sesion)
+        if error:
+            await ws.send(json.dumps({"type": "usuario_error", "mensaje": error}))
+            return
+        await actualizar_sesiones_de(usuario_id, sesion)
+        await enviar_usuarios(ws, "Cambios guardados")
+
+    elif accion == "cambiar_mi_clave":
+        error = await cambiar_mi_clave(cmd, sesion, ip_cliente(ws))
+        if error:
+            await ws.send(json.dumps({"type": "perfil_error", "mensaje": error}))
+        else:
+            await ws.send(json.dumps({"type": "perfil_ok",
+                                      "mensaje": "Tu clave quedó cambiada. Si tenías la sesión abierta en otro equipo, se cerró."}))
 
     elif accion == "obtener_revisiones":
         zona_id = str(cmd.get("zona_id") or "")
@@ -698,25 +722,164 @@ def anotar_fallo(registro: dict, ip: str, bloqueo_s: int):
     datos["hasta"] = time.time() + bloqueo_s
 
 
-def pin_bloqueado(ip: str) -> bool:
-    return bloqueado(fallos_pin, ip, PIN_MAX_FALLOS)
-
-
-def pin_correcto(ip: str, pin) -> bool:
-    if isinstance(pin, str) and INSPECCION_PIN and hmac.compare_digest(pin.encode(), INSPECCION_PIN.encode()):
-        fallos_pin.pop(ip, None)
-        return True
-    anotar_fallo(fallos_pin, ip, PIN_BLOQUEO_S)
-    return False
-
-
 def purgar_sesiones():
     ahora = time.time()
     for token in [t for t, s in sesiones.items() if s["expira"] <= ahora]:
         del sesiones[token]
-    for registro in (fallos_pin, fallos_login):
-        for ip in [ip for ip, d in registro.items() if ahora >= d["hasta"]]:
-            del registro[ip]
+    for ip in [ip for ip, d in fallos_login.items() if ahora >= d["hasta"]]:
+        del fallos_login[ip]
+
+
+def entero(valor):
+    return valor if isinstance(valor, int) and not isinstance(valor, bool) else None
+
+
+def guardar_usuario(cmd: dict, sesion: dict):
+    usuario_id = entero(cmd.get("id"))
+    usuario = str(cmd.get("usuario") or "").strip().lower()
+    nombre = str(cmd.get("nombre") or "").strip()[:64]
+    rol = cmd.get("rol")
+    clave = cmd.get("clave") if isinstance(cmd.get("clave"), str) else ""
+    if len(nombre) < 2:
+        return "Escribe el nombre de la persona.", None
+    if rol not in ROLES:
+        return "Elige un rol.", None
+    if clave and len(clave) < CLAVE_MIN:
+        return f"La clave debe tener al menos {CLAVE_MIN} caracteres.", None
+    clave_hash = claves.hash_clave(clave) if clave else None
+
+    if usuario_id is None:
+        if not PATRON_USUARIO.match(usuario):
+            return "El usuario debe tener de 3 a 32 caracteres: letras minúsculas, números, punto o guion.", None
+        if not clave_hash:
+            return "Escribe una clave para el usuario nuevo.", None
+        if db.buscar_usuario(usuario):
+            return f"Ya existe el usuario «{usuario}».", None
+        if not db.crear_usuario(usuario, nombre, rol, clave_hash):
+            return "No se pudo guardar el usuario.", None
+        print(f"[USUARIOS] Usuario creado por {sesion['usuario']}: {usuario} ({rol})")
+        return None, None
+
+    actual = db.usuario_por_id(usuario_id)
+    if not actual:
+        return "Ese usuario ya no existe.", None
+    if actual["rol"] == "admin" and rol != "admin" and actual["activo"] and db.admins_activos() <= 1:
+        return "Debe quedar al menos un administrador activo.", None
+    if not db.editar_usuario(usuario_id, nombre, rol, clave_hash):
+        return "No se pudo guardar el usuario.", None
+    print(f"[USUARIOS] Usuario editado por {sesion['usuario']}: {actual['usuario']} ({rol})")
+    return None, usuario_id
+
+
+def cambiar_estado_usuario(cmd: dict, sesion: dict):
+    usuario_id = entero(cmd.get("id"))
+    activo = cmd.get("activo") is True
+    actual = db.usuario_por_id(usuario_id) if usuario_id is not None else None
+    if not actual:
+        return "Ese usuario ya no existe.", None
+    if not activo and usuario_id == sesion["usuario_id"]:
+        return "No puedes desactivar tu propio usuario.", None
+    if not activo and actual["rol"] == "admin" and actual["activo"] and db.admins_activos() <= 1:
+        return "Debe quedar al menos un administrador activo.", None
+    if not db.cambiar_estado_usuario(usuario_id, activo):
+        return "No se pudo cambiar el estado del usuario.", None
+    print(f"[USUARIOS] Usuario {'activado' if activo else 'desactivado'} por {sesion['usuario']}: {actual['usuario']}")
+    return None, usuario_id
+
+
+async def cambiar_mi_clave(cmd: dict, sesion: dict, ip: str):
+    actual = cmd.get("actual")
+    nueva = cmd.get("nueva") if isinstance(cmd.get("nueva"), str) else ""
+    if len(nueva) < CLAVE_MIN:
+        return f"La clave nueva debe tener al menos {CLAVE_MIN} caracteres."
+    if nueva == actual:
+        return "La clave nueva debe ser distinta de la actual."
+    if bloqueado(fallos_login, ip, INTENTOS_MAX_IP):
+        return "Demasiados intentos desde esta red. Espera 5 minutos."
+    if not await en_hilo(verificar_credenciales, sesion["usuario"], actual):
+        anotar_fallo(fallos_login, ip, BLOQUEO_IP_S)
+        await asyncio.sleep(1)
+        return "La clave actual no es correcta."
+    if not await en_hilo(db.cambiar_clave, sesion["usuario_id"], await en_hilo(claves.hash_clave, nueva)):
+        return "No se pudo cambiar la clave."
+    await cerrar_sesiones_de(sesion["usuario_id"], sesion["token"])
+    print(f"[USUARIOS] {sesion['usuario']} cambió su clave")
+    return None
+
+
+async def enviar_usuarios(ws, aviso: str = ""):
+    usuarios = await en_hilo(db.obtener_usuarios)
+    await ws.send(json.dumps({"type": "usuarios", "usuarios": usuarios, "aviso": aviso}))
+
+
+async def cerrar_sesiones_de(usuario_id: int, salvo=None):
+    tokens = [t for t, s in sesiones.items() if s["usuario_id"] == usuario_id and t != salvo]
+    for token in tokens:
+        del sesiones[token]
+    for ws, token in list(conexiones.items()):
+        if token in tokens:
+            await ws.close(4001, "sesion terminada")
+
+
+async def actualizar_sesiones_de(usuario_id, sesion: dict):
+    if usuario_id is None:
+        return
+    datos = await en_hilo(db.usuario_por_id, usuario_id)
+    if usuario_id == sesion["usuario_id"] and datos and datos["rol"] == sesion["rol"]:
+        for s in sesiones.values():
+            if s["usuario_id"] == usuario_id:
+                s["nombre"] = datos["nombre"]
+        return
+    await cerrar_sesiones_de(usuario_id)
+
+
+def abrir_sesion(usuario: dict) -> dict:
+    token = secrets.token_urlsafe(24)
+    sesiones[token] = {"token": token, "usuario_id": usuario["id"], "usuario": usuario["usuario"],
+                       "nombre": usuario["nombre"], "rol": usuario["rol"],
+                       "expira": time.time() + SESION_HORAS * 3600}
+    return sesiones[token]
+
+
+def sesion_vigente(token):
+    sesion = sesiones.get(token) if isinstance(token, str) else None
+    return sesion if sesion and sesion["expira"] > time.time() else None
+
+
+def verificar_credenciales(usuario, clave):
+    if not isinstance(usuario, str) or not isinstance(clave, str) or not usuario.strip() or not clave:
+        return None
+    encontrado = db.buscar_usuario(usuario.strip().lower()[:32])
+    correcta = claves.clave_correcta(clave, encontrado["clave_hash"] if encontrado else claves.HASH_FALSO)
+    return encontrado if encontrado and correcta and encontrado["activo"] else None
+
+
+async def ingresar(cmd: dict, ip: str):
+    sesion = sesion_vigente(cmd.get("token"))
+    if sesion:
+        return sesion, None
+    if bloqueado(fallos_login, ip, INTENTOS_MAX_IP):
+        return None, "Demasiados intentos desde esta red. Espera 5 minutos."
+    if cmd.get("token") and not cmd.get("usuario"):
+        return None, "La sesión expiró. Ingresa de nuevo."
+    usuario = await en_hilo(verificar_credenciales, cmd.get("usuario"), cmd.get("clave"))
+    if usuario:
+        fallos_login.pop(ip, None)
+        print(f"[SESION] Ingreso de {usuario['usuario']} ({ROLES[usuario['rol']]}) desde {ip}")
+        return abrir_sesion(usuario), None
+    anotar_fallo(fallos_login, ip, BLOQUEO_IP_S)
+    await asyncio.sleep(1)
+    return None, "Usuario o clave incorrectos."
+
+
+def crear_usuario_inicial():
+    if db.contar_usuarios() != 0:
+        return
+    if not ADMIN_PASSWORD:
+        print("[SEGURIDAD] No hay usuarios y falta ADMIN_PASSWORD: nadie podrá ingresar al dashboard")
+        return
+    if db.crear_usuario("admin", "Administrador", "admin", claves.hash_clave(ADMIN_PASSWORD)):
+        print("[USUARIOS] Usuario inicial 'admin' creado con la clave de ADMIN_PASSWORD")
 
 
 def decodificar_foto(texto):
@@ -727,13 +890,10 @@ def decodificar_foto(texto):
     return foto if 0 < len(foto) <= FOTO_MAX_BYTES and foto[:3] == b"\xff\xd8\xff" else None
 
 
-def armar_revision(cmd: dict):
+def armar_revision(cmd: dict, sesion: dict):
     zona = mapa_zonas.get(str(cmd.get("zona_id") or ""))
     if not zona:
         return None, "Este equipo ya no existe en el mapa."
-    inspector = str(cmd.get("inspector") or "").strip()[:64]
-    if len(inspector) < 2:
-        return None, "Escribe tu nombre."
     respuestas = cmd.get("checklist")
     items = CHECKLIST[zona["tipo"]]
     if not isinstance(respuestas, dict) or any(not isinstance(respuestas.get(i["id"]), bool) for i in items):
@@ -745,8 +905,8 @@ def armar_revision(cmd: dict):
     checklist = [{"texto": i["texto"], "ok": respuestas[i["id"]]} for i in items]
     estado = "falla" if cmd.get("falla") is True else "ok" if all(c["ok"] for c in checklist) else "observacion"
     return {
-        "zona_id": zona["id"], "zona_nombre": zona["nombre"], "tipo": zona["tipo"], "inspector": inspector,
-        "estado": estado, "checklist": checklist, "comentario": str(cmd.get("comentario") or "").strip()[:COMENTARIO_MAX],
+        "zona_id": zona["id"], "zona_nombre": zona["nombre"], "tipo": zona["tipo"],
+        "usuario_id": sesion["usuario_id"], "inspector": sesion["nombre"], "estado": estado, "checklist": checklist, "comentario": str(cmd.get("comentario") or "").strip()[:COMENTARIO_MAX],
         "foto": foto,
     }, None
 
@@ -762,22 +922,28 @@ async def atender_inspeccion(cmd: dict, ws, ip: str):
         await ws.send(json.dumps({"type": "equipo", "nombre": zona["nombre"], "tipo": zona["tipo"],
                                   "piso": zona["piso"], "checklist": CHECKLIST[zona["tipo"]]}))
 
+    elif accion == "sesion":
+        sesion = sesion_vigente(cmd.get("token"))
+        await ws.send(json.dumps({"type": "sesion", "nombre": sesion["nombre"] if sesion else None}))
+
+    elif accion == "cerrar_sesion":
+        sesiones.pop(cmd.get("token"), None)
+
     elif accion == "guardar_revision":
-        if pin_bloqueado(ip):
-            await ws.send(json.dumps({"type": "revision_error", "mensaje": "Demasiados intentos. Espera 5 minutos."}))
+        sesion, error = await ingresar(cmd, ip)
+        if error:
+            await ws.send(json.dumps({"type": "revision_error", "mensaje": error, "ingresar": True}))
             return
-        if not pin_correcto(ip, cmd.get("pin")):
-            await ws.send(json.dumps({"type": "revision_error", "mensaje": "PIN incorrecto."}))
-            return
-        revision, error = armar_revision(cmd)
+        revision, error = armar_revision(cmd, sesion)
         if error:
             await ws.send(json.dumps({"type": "revision_error", "mensaje": error}))
             return
         if not await en_hilo(db.guardar_revision, revision):
             await ws.send(json.dumps({"type": "revision_error", "mensaje": "No se pudo guardar. Inténtalo de nuevo."}))
             return
-        print(f"[QR] Revisión de {revision['zona_nombre']} por {revision['inspector']}: {revision['estado']}")
-        await ws.send(json.dumps({"type": "revision_ok", "estado": revision["estado"]}))
+        print(f"[QR] Revisión de {revision['zona_nombre']} por {sesion['usuario']}: {revision['estado']}")
+        await ws.send(json.dumps({"type": "revision_ok", "estado": revision["estado"],
+                                  "token": sesion["token"], "nombre": sesion["nombre"]}))
         await broadcast(await en_hilo(msg_revisiones))
 
 
@@ -811,37 +977,6 @@ def origen_permitido(ws) -> bool:
     return urlparse(origen).hostname == host
 
 
-def verificar_login(cmd: dict):
-    token = cmd.get("token")
-    sesion = sesiones.get(token) if isinstance(token, str) else None
-    if sesion and sesion["expira"] > time.time():
-        return sesion["rol"], token
-    clave = cmd.get("clave")
-    if isinstance(clave, str) and clave:
-        for rol, secreto in (("admin", ADMIN_PASSWORD), ("visor", VISOR_PASSWORD)):
-            if secreto and hmac.compare_digest(clave.encode(), secreto.encode()):
-                token = secrets.token_urlsafe(24)
-                sesiones[token] = {"rol": rol, "expira": time.time() + SESION_HORAS * 3600}
-                return rol, token
-    return None, None
-
-
-async def atender_login(cmd: dict, ws, ip: str, fallos: int):
-    if bloqueado(fallos_login, ip, INTENTOS_MAX_IP):
-        await ws.send(json.dumps({"type": "login_error", "mensaje": "Demasiados intentos desde esta red. Espera 5 minutos."}))
-        return None, None, fallos
-    rol, token = verificar_login(cmd)
-    if rol:
-        fallos_login.pop(ip, None)
-        return rol, token, fallos
-    if not cmd.get("token"):
-        anotar_fallo(fallos_login, ip, BLOQUEO_IP_S)
-    await asyncio.sleep(1)
-    mensaje = "La sesión expiró. Ingresa la clave." if cmd.get("token") else "Clave incorrecta."
-    await ws.send(json.dumps({"type": "login_error", "mensaje": mensaje}))
-    return None, None, fallos + 1
-
-
 async def enviar_estado_inicial(ws):
     if buffer_datos:
         await ws.send(json.dumps({"type": "history", "data": list(buffer_datos)[-50:]}))
@@ -858,7 +993,7 @@ async def enviar_estado_inicial(ws):
 async def handler_dashboard(ws):
     addr = ws.remote_address
     ip = ip_cliente(ws)
-    rol = None
+    token = None
     fallos = 0
     try:
         async for raw_msg in ws:
@@ -869,31 +1004,43 @@ async def handler_dashboard(ws):
             if not isinstance(cmd, dict):
                 continue
 
-            if rol is None:
+            sesion = sesion_vigente(token)
+            if sesion is None:
+                if token:
+                    token = None
+                    dashboards.discard(ws)
+                    conexiones.pop(ws, None)
+                    await ws.send(json.dumps({"type": "login_error", "mensaje": "Tu sesión terminó. Ingresa de nuevo."}))
                 if cmd.get("cmd") != "login":
                     continue
-                rol, token, fallos = await atender_login(cmd, ws, ip, fallos)
-                if not rol:
+                sesion, error = await ingresar(cmd, ip)
+                if error:
+                    fallos += 1
+                    await ws.send(json.dumps({"type": "login_error", "mensaje": error}))
                     if fallos >= LOGIN_MAX_FALLOS:
                         break
                     continue
-                await ws.send(json.dumps({"type": "login_ok", "rol": rol, "token": token}))
+                token = sesion["token"]
+                conexiones[ws] = token
+                await ws.send(json.dumps({"type": "login_ok", "token": token, "usuario_id": sesion["usuario_id"],
+                                          "usuario": sesion["usuario"], "nombre": sesion["nombre"], "rol": sesion["rol"]}))
                 await enviar_estado_inicial(ws)
                 dashboards.add(ws)
-                print(f"[DASH] Sesión iniciada ({rol}): {addr}")
+                print(f"[DASH] Sesión iniciada ({sesion['usuario']}): {addr}")
                 continue
 
-            if cmd.get("cmd") in COMANDOS_ADMIN and rol != "admin":
-                await ws.send(json.dumps({"type": "error_comando", "mensaje": "Tu sesión es de solo lectura."}))
+            if cmd.get("cmd") in COMANDOS_ADMIN and sesion["rol"] != "admin":
+                await ws.send(json.dumps({"type": "error_comando", "mensaje": "Tu usuario no tiene permiso para esta acción."}))
                 continue
             try:
-                await atender_comando(cmd, ws)
+                await atender_comando(cmd, ws, sesion)
             except Exception as e:
                 print(f"[DASH] Comando ignorado: {e}")
     except ConnectionClosed:
         pass
     finally:
         dashboards.discard(ws)
+        conexiones.pop(ws, None)
 
 
 async def handler_conexion(ws):
@@ -915,8 +1062,7 @@ async def main():
     cargar_nodos_registro()
     cargar_zonas()
     cargar_episodios()
-    if not ADMIN_PASSWORD:
-        print("[SEGURIDAD] Falta ADMIN_PASSWORD: nadie podrá administrar el dashboard")
+    crear_usuario_inicial()
 
     mqtt_client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     if MQTT_USER:

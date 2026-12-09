@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Inspección de equipo</title>
-  <link rel="stylesheet" href="inspeccion.css?v=1">
-  <script src="inspeccion.js?v=1" defer></script>
+  <link rel="stylesheet" href="inspeccion.css?v=2">
+  <script src="inspeccion.js?v=2" defer></script>
 </head>
 <body>
 
@@ -24,15 +24,21 @@
   <div class="aviso" id="aviso"></div>
 
   <form class="formulario" id="formulario" novalidate>
-    <section class="bloque">
+    <section class="bloque" id="bloqueIngreso">
+      <h2>Ingresa con tu usuario</h2>
       <label class="campo">
-        <span>Tu nombre</span>
-        <input type="text" id="inspector" autocomplete="name" maxlength="64">
+        <span>Usuario</span>
+        <input type="text" id="usuario" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="32">
       </label>
       <label class="campo">
-        <span>PIN de inspector</span>
-        <input type="password" id="pin" inputmode="numeric" autocomplete="off" maxlength="12">
+        <span>Clave</span>
+        <input type="password" id="clave" autocomplete="current-password">
       </label>
+    </section>
+
+    <section class="bloque sesion" id="bloqueSesion">
+      <div>Inspección a nombre de <b id="nombreSesion"></b></div>
+      <button type="button" class="cambiar" id="cambiarUsuario">Cambiar usuario</button>
     </section>
 
     <section class="bloque">

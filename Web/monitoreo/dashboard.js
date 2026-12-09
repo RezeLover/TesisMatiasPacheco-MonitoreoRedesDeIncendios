@@ -59,7 +59,9 @@ let idEnEdicion   = null;
 let timerAviso = null;
 let pruebaAlarma = null;
 let alarmaSilenciada = false;
-let rolActual = null;
+let sesionActual = null;
+
+const ROLES = { admin: 'Administrador', operador: 'Operador' };
 
 function nivelDe(p) {
   const n = (p.nivel || '').toUpperCase();
@@ -89,6 +91,17 @@ function sensorPorId(id) {
   return SENSORES.find(s => s.id === id);
 }
 
+function textoHora(iso) {
+  const fecha = new Date(iso);
+  const hora = fecha.toLocaleTimeString('es-CL', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
+  if (fecha.toDateString() === new Date().toDateString()) return hora;
+  return `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${hora}`;
+}
+
+function textoUltimaLectura(node) {
+  return node && node.ultima ? `Última lectura: ${textoHora(node.ultima)}` : 'Sin lecturas';
+}
+
 function metricaHTML(k, sensorId, unit) {
   const s = sensorPorId(sensorId);
   return `
@@ -114,7 +127,10 @@ function crearTarjeta(node) {
   el.className = 'ncard';
   el.innerHTML = `
     <div class="ncard-head">
-      <div class="ncard-zona"></div>
+      <div>
+        <div class="ncard-zona"></div>
+        <div class="ncard-hora"></div>
+      </div>
       <div class="ncard-nivel"></div>
     </div>
     <div class="ncard-metrics">
@@ -134,6 +150,7 @@ function crearTarjeta(node) {
   node.el = {
     root:  el,
     zona:  q('.ncard-zona'),
+    hora:  q('.ncard-hora'),
     nivel: q('.ncard-nivel'),
     temp:  q('[data-k="temp"]'),
     humd:  q('[data-k="humd"]'),
@@ -180,6 +197,7 @@ function actualizarTarjeta(node) {
   const e = node.el;
   e.root.className = 'ncard ' + node.nivel + (node.id === nodoSeleccionado ? ' selected' : '');
   e.zona.textContent = node.zona || '—';
+  e.hora.textContent = textoUltimaLectura(node);
   e.nivel.textContent =
     node.nivel === 'crit' ? 'CRÍTICO' :
     node.nivel === 'warn' ? 'ADVERTENCIA' :
@@ -223,6 +241,7 @@ function actualizarNodo(p) {
   node.online = true;
   node.live   = true;
   node.latest = p;
+  node.ultima = p.server_ts || node.ultima;
   node.nivel  = nivelDe(p);
 
   actualizarTarjeta(node);
@@ -241,6 +260,7 @@ function actualizarEstadoNodos(statusNodes) {
     const node = obtenerNodo(id, info.zona);
     node.online = !!info.online;
     node.zona   = info.zona || node.zona;
+    node.ultima = info.last_seen || node.ultima;
     node.nivel  = node.online ? (node.latest ? nivelDe(node.latest) : 'ok') : 'offline';
     actualizarTarjeta(node);
     if (!nodoSeleccionado) seleccionarNodo(id);
@@ -367,7 +387,7 @@ function mostrarPruebaAlarma(segundos) {
 }
 
 function reconocerAlarma() {
-  if (rolActual !== 'admin' || !enviarComando({ cmd: 'reconocer_alarma' })) aplicarAlarma(true);
+  if (!enviarComando({ cmd: 'reconocer_alarma' })) aplicarAlarma(true);
 }
 
 function leerToken() {
@@ -386,26 +406,58 @@ function iniciarSesion() {
 
 function mostrarLogin(mensaje) {
   guardarToken('');
+  sesionActual = null;
+  window.cerrarMenuUsuario?.();
+  document.querySelectorAll('.modal-overlay.visible').forEach(m => m.classList.remove('visible'));
   document.getElementById('loginError').textContent = mensaje || '';
   document.getElementById('loginOverlay').classList.add('visible');
-  document.getElementById('loginClave').focus();
+  const usuario = document.getElementById('loginUsuario');
+  (usuario.value ? document.getElementById('loginClave') : usuario).focus();
 }
 
-function aplicarSesion(rol, token) {
-  rolActual = rol;
-  guardarToken(token);
-  document.body.classList.toggle('rol-visor', rol !== 'admin');
-  document.getElementById('btnSalir').textContent = `CERRAR SESIÓN (${rol === 'admin' ? 'ADMINISTRADOR' : 'VISUALIZADOR'})`;
+function iniciales(nombre) {
+  return nombre.split(/\s+/).filter(Boolean).slice(0, 2).map(p => p[0]).join('').toUpperCase() || '?';
+}
+
+function mostrarSesion() {
+  if (!sesionActual) return;
+  document.getElementById('muAvatar').textContent = iniciales(sesionActual.nombre);
+  document.getElementById('muNombre').textContent = sesionActual.nombre;
+  document.getElementById('muDetalle').textContent = `${sesionActual.usuario} · ${ROLES[sesionActual.rol] || sesionActual.rol}`;
+}
+
+function aplicarSesion(datos) {
+  sesionActual = { id: datos.usuario_id, usuario: datos.usuario, nombre: datos.nombre, rol: datos.rol };
+  guardarToken(datos.token);
+  document.body.classList.toggle('rol-operador', datos.rol !== 'admin');
+  mostrarSesion();
   document.getElementById('loginClave').value = '';
   document.getElementById('loginOverlay').classList.remove('visible');
 }
 
 function enviarLogin(ev) {
   ev.preventDefault();
+  const usuario = document.getElementById('loginUsuario').value.trim();
   const clave = document.getElementById('loginClave').value;
-  if (!clave) return;
-  document.getElementById('loginError').textContent = '';
-  if (!enviarComando({ cmd: 'login', clave })) document.getElementById('loginError').textContent = 'Sin conexión con el servidor.';
+  const error = document.getElementById('loginError');
+  if (!usuario || !clave) { error.textContent = 'Escribe tu usuario y tu clave.'; return; }
+  error.textContent = '';
+  if (!enviarComando({ cmd: 'login', usuario, clave })) error.textContent = 'Sin conexión con el servidor.';
+}
+
+function temaClaro() {
+  return document.documentElement.dataset.tema === 'claro';
+}
+
+function mostrarTema() {
+  document.getElementById('muTema').textContent = temaClaro() ? 'Modo oscuro' : 'Modo claro';
+}
+
+function alternarTema() {
+  if (temaClaro()) delete document.documentElement.dataset.tema;
+  else document.documentElement.dataset.tema = 'claro';
+  try { localStorage.setItem('tema', temaClaro() ? 'claro' : 'oscuro'); } catch (e) {}
+  mostrarTema();
 }
 
 function cerrarSesion() {
@@ -476,7 +528,7 @@ function agregarAlerta(entry) {
   if (registroAlertas.length > REGISTRO_MAXIMO) registroAlertas.pop();
   contadorAlertas++;
   document.getElementById('sAlerts').textContent = contadorAlertas;
-  document.getElementById('sLastAlert').textContent = new Date().toLocaleTimeString('es-CL');
+  document.getElementById('sLastAlert').textContent = new Date().toLocaleTimeString('es-CL', { hourCycle: 'h23' });
   if (entry.nivel === 'CRITICO' && alarmaSilenciada) aplicarAlarma(false);
   dibujarRegistro();
 }
@@ -485,6 +537,14 @@ function marcarResuelta(id, fecha) {
   const entry = registroAlertas.find(e => e.id === id);
   if (!entry) return;
   entry.resuelta_en = fecha;
+  dibujarRegistro();
+}
+
+function marcarReconocidas(datos) {
+  registroAlertas.filter(e => (datos.ids || []).includes(e.id)).forEach(e => {
+    e.reconocida_en = datos.reconocida_en;
+    e.reconocida_por = datos.reconocida_por;
+  });
   dibujarRegistro();
 }
 
@@ -534,10 +594,10 @@ function dibujarRegistro() {
     row.className = `el-row ${cssClase}${e.resuelta_en ? ' resuelta' : ''}`;
 
     const fecha = e.creado_en ? new Date(e.creado_en) : null;
-    const ts = fecha ? `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${fecha.toLocaleTimeString('es-CL')}` : '—';
+    const ts = fecha ? `${fecha.toLocaleDateString('es-CL', { day: '2-digit', month: '2-digit' })} ${fecha.toLocaleTimeString('es-CL', { hourCycle: 'h23' })}` : '—';
     const zona = e.zona || '—';
     const estado = [e.resuelta_en ? 'Resuelta' : 'Activa'];
-    if (e.reconocida_en) estado.push('Reconocida');
+    if (e.reconocida_en) estado.push(e.reconocida_por ? `Reconocida por ${escapar(e.reconocida_por)}` : 'Reconocida');
 
     row.innerHTML = `
       <div class="el-head">
@@ -589,7 +649,7 @@ function dibujarListaNodos() {
   const box = document.getElementById('nmList');
   box.innerHTML = '';
   if (!configNodos.size) {
-    box.innerHTML = '<div class="nm-empty">Todavía no hay nodos. Aparecerán aquí apenas un ESP32 se conecte.</div>';
+    box.innerHTML = '<div class="nm-empty">Todavía no hay nodos.</div>';
     return;
   }
   configNodos.forEach(cfg => {
@@ -686,10 +746,29 @@ function guardarFormularioNodo() {
   avisoGestion(`Guardado ✓  ${zona}`);
 }
 
-function eliminarNodo(id) {
+async function confirmar(titulo, texto, boton) {
+  const respuesta = await Swal.fire({
+    title: titulo,
+    text: texto,
+    icon: 'warning',
+    showCancelButton: true,
+    confirmButtonText: boton,
+    cancelButtonText: 'CANCELAR',
+    reverseButtons: true,
+    focusCancel: true,
+    buttonsStyling: false,
+    customClass: {
+      popup: 'sw-caja', title: 'sw-titulo', htmlContainer: 'sw-texto', actions: 'sw-acciones',
+      confirmButton: 'sw-boton peligro', cancelButton: 'sw-boton',
+    },
+  });
+  return respuesta.isConfirmed;
+}
+
+async function eliminarNodo(id) {
   const cfg = configNodos.get(id);
-  const nombre = cfg ? `«${cfg.zona}» (${id})` : id;
-  if (!confirm(`¿Eliminar ${nombre} del registro?\n\nSi el ESP32 sigue encendido, volverá a aparecer apenas envíe datos.`)) return;
+  const nombre = cfg ? `«${cfg.zona}»` : id;
+  if (!await confirmar(`¿Eliminar ${nombre}?`, `${id}. Si sigue encendido, volverá a aparecer al enviar datos.`, 'ELIMINAR')) return;
   if (idEnEdicion === id) ocultarFormularioNodo();
   enviarComando({ cmd: 'eliminar_nodo', node_id: id });
   avisoGestion(`Eliminado: ${cfg ? cfg.zona : id}`);
@@ -706,7 +785,7 @@ function conectarWS() {
     try {
       const data = JSON.parse(ev.data);
       switch (data.type) {
-        case 'login_ok':        aplicarSesion(data.rol, data.token); break;
+        case 'login_ok':        aplicarSesion(data); break;
         case 'login_error':     mostrarLogin(data.mensaje); break;
         case 'history':         if (Array.isArray(data.data)) data.data.forEach(procesarPaquete); break;
         case 'node_status':     actualizarEstadoNodos(data.nodes || {}); break;
@@ -715,6 +794,11 @@ function conectarWS() {
         case 'alert_log':       cargarRegistro(data.data || []); break;
         case 'alert_log_entry': agregarAlerta(data.entry); break;
         case 'alerta_resuelta': marcarResuelta(data.id, data.resuelta_en); break;
+        case 'alertas_reconocidas': marcarReconocidas(data); break;
+        case 'usuarios':        window.usuariosRecibir?.(data); break;
+        case 'usuario_error':   window.usuariosError?.(data.mensaje); break;
+        case 'perfil_ok':
+        case 'perfil_error':    window.perfilRespuesta?.(data); break;
         case 'alarma_estado':
           if (data.prueba) mostrarPruebaAlarma(data.segundos || 8);
           else aplicarAlarma(!!data.silenciada);
@@ -764,6 +848,7 @@ function actualizarEnlace(state) {
 document.addEventListener('click', habilitarAudio, { once: true });
 document.addEventListener('DOMContentLoaded', () => {
   dibujarSelectorSensores();
+  mostrarTema();
   const overlay = document.getElementById('nodeModal');
   overlay.addEventListener('click', (ev) => { if (ev.target === overlay) cerrarGestionNodos(); });
   document.getElementById('loginForm').addEventListener('submit', enviarLogin);

@@ -52,6 +52,14 @@ h2 { font-size: 16px; }
 }
 .campo input:focus, .campo textarea:focus { outline: 2px solid var(--acento); border-color: transparent; }
 
+#bloqueIngreso.oculto { display: none; }
+.sesion { display: none; flex-direction: row; align-items: center; justify-content: space-between; gap: 10px; font-size: 15px; }
+.sesion.visible { display: flex; }
+.cambiar {
+  flex-shrink: 0; min-height: 40px; padding: 0 12px; font: inherit; font-size: 14px; font-weight: 600;
+  border: 1px solid var(--borde); border-radius: 8px; background: #fff; color: var(--texto-2); cursor: pointer;
+}
+
 .item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 0; border-top: 1px solid #eef0f2; }
 .item:first-child { border-top: none; }
 .item-texto { font-size: 15px; line-height: 1.35; }

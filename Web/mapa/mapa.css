@@ -2,7 +2,7 @@
 .hdr-tab {
   background: none; border: none; border-bottom: 2px solid transparent;
   padding: 0 16px; cursor: pointer;
-  font-size: 10.5px; font-weight: 700; font-family: var(--mono);
+  font-size: 12px; font-weight: 700; font-family: var(--mono);
   letter-spacing: 1.2px; color: var(--text-mute); transition: color .15s, border-color .15s;
 }
 .hdr-tab:hover { color: var(--text-dim); }
@@ -24,7 +24,7 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
   padding: 9px 14px; flex-shrink: 0;
 }
 .mp-btn {
-  padding: 8px 12px; font-size: 10px; font-weight: 600;
+  padding: 8px 12px; font-size: 11.5px; font-weight: 600;
   font-family: var(--mono); letter-spacing: .6px; cursor: pointer;
   background: var(--surface-2); border: 1px solid var(--border-2); color: var(--text-dim);
   transition: all .15s;
@@ -36,7 +36,7 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
 .mp-piso.warn { background: rgba(224,168,61,.16); border-color: var(--warn); color: var(--warn); }
 .mp-piso.crit { background: var(--crit); border-color: var(--crit); color: #fff; }
 .mp-piso.crit:not(.on) { animation: bannerpulse 1.2s ease-in-out infinite; }
-.mp-hint { font-size: 10px; font-family: var(--mono); color: var(--text-mute); letter-spacing: .3px; }
+.mp-hint { font-size: 11.5px; font-family: var(--mono); color: var(--text-mute); letter-spacing: .3px; }
 
 .mapa-viewport {
   flex: 1; position: relative; overflow: hidden; min-height: 0;
@@ -116,7 +116,7 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
   display: flex; flex-direction: column; gap: 14px;
 }
 .ms-title {
-  font-size: 9px; font-weight: 700; letter-spacing: 1.1px; text-transform: uppercase;
+  font-size: 11px; font-weight: 700; letter-spacing: 1.1px; text-transform: uppercase;
   font-family: var(--mono); color: var(--text-mute);
 }
 .ms-box {
@@ -126,7 +126,7 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
 }
 .ms-field { display: flex; flex-direction: column; gap: 6px; }
 .ms-label {
-  font-size: 8.5px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase;
+  font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase;
   font-family: var(--mono); color: var(--text-mute);
 }
 .ms-box input[type="text"], .ms-box select {
@@ -146,12 +146,12 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
 .ms-nodo-txt { font-size: 11px; line-height: 1.35; color: var(--text-dim); min-width: 0; }
 .ms-nodo-txt b { display: block; font-weight: 600; color: var(--text-dim); }
 .ms-nodo:has(input:checked) .ms-nodo-txt b { color: var(--text); }
-.ms-nodo-id { font-family: var(--mono); font-size: 9px; color: var(--text-mute); }
+.ms-nodo-id { font-family: var(--mono); font-size: 11px; color: var(--text-mute); }
 
 .ms-estado { display: flex; flex-direction: column; gap: 8px; }
 .ms-badge {
   display: inline-flex; align-items: center; gap: 6px; align-self: flex-start;
-  font-size: 9px; font-weight: 700; letter-spacing: .9px; font-family: var(--mono);
+  font-size: 11px; font-weight: 700; letter-spacing: .9px; font-family: var(--mono);
   padding: 4px 9px; border: 1px solid transparent;
 }
 .ms-badge::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
@@ -162,17 +162,18 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
 
 .ms-lect { display: flex; flex-direction: column; gap: 5px; }
 .ms-lect-nodo {
-  font-family: var(--mono); font-size: 9.5px; color: var(--text-mute);
+  font-family: var(--mono); font-size: 11px; color: var(--text-mute);
   border-top: 1px solid var(--border); padding-top: 6px;
 }
+.ms-lect-hora { font-family: var(--mono); font-size: 11.5px; color: var(--text-dim); }
 .ms-lect-vals { display: flex; flex-wrap: wrap; gap: 4px 10px; margin-top: 4px; }
-.ms-val { font-family: var(--mono); font-size: 10.5px; color: var(--text-dim); }
+.ms-val { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
 .ms-val b { color: var(--text); font-weight: 700; }
 .ms-val.hot b { color: var(--crit); }
-.ms-alertas { margin-top: 5px; font-size: 10px; line-height: 1.6; color: var(--crit); }
+.ms-alertas { margin-top: 5px; font-size: 11.5px; line-height: 1.6; color: var(--crit); }
 
 .ms-del {
-  width: 100%; padding: 9px; font-size: 10px; font-weight: 600;
+  width: 100%; padding: 9px; font-size: 11.5px; font-weight: 600;
   font-family: var(--mono); letter-spacing: .6px; cursor: pointer;
   background: rgba(229,72,77,.1); border: 1px solid rgba(229,72,77,.35); color: var(--crit);
 }
@@ -199,23 +200,23 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
 .ms-insp-lista { display: flex; flex-direction: column; gap: 7px; max-height: 320px; overflow-y: auto; }
 .ms-insp-item {
   border: 1px solid var(--border); border-left: 3px solid var(--ok); padding: 8px 9px;
-  display: flex; flex-direction: column; gap: 4px; font-size: 10.5px;
+  display: flex; flex-direction: column; gap: 4px; font-size: 12px;
 }
 .ms-insp-item.observacion { border-left-color: var(--warn); }
 .ms-insp-item.falla { border-left-color: var(--crit); }
 .ms-insp-cab { display: flex; justify-content: space-between; gap: 8px; }
 .ms-insp-cab b { color: var(--text); }
-.ms-insp-cab span { font-family: var(--mono); color: var(--text-mute); font-size: 9.5px; }
+.ms-insp-cab span { font-family: var(--mono); color: var(--text-mute); font-size: 11px; }
 .ms-insp-quien { color: var(--text-dim); }
 .ms-insp-malos { color: var(--warn); line-height: 1.5; }
 .ms-insp-com { color: var(--text-dim); font-style: italic; line-height: 1.5; }
 .ms-insp-foto, .ms-qr {
-  padding: 6px; font-size: 9.5px; font-weight: 600; font-family: var(--mono); letter-spacing: .5px;
+  padding: 6px; font-size: 11px; font-weight: 600; font-family: var(--mono); letter-spacing: .5px;
   cursor: pointer; background: var(--surface-3); border: 1px solid var(--border-2); color: var(--text-dim);
 }
 .ms-insp-foto { align-self: flex-start; }
 .ms-insp-foto:hover, .ms-qr:hover { border-color: var(--accent); color: var(--accent); }
-.ms-qr { width: 100%; padding: 9px; font-size: 10px; }
+.ms-qr { width: 100%; padding: 9px; font-size: 11.5px; }
 
 .ms-tipos { display: flex; flex-direction: column; gap: 8px; }
 .ms-tipo-row { display: flex; align-items: center; gap: 10px; font-size: 11.5px; color: var(--text-dim); }
@@ -223,9 +224,18 @@ body:has(.crit-banner.visible) .mapa-view.visible { height: calc(100vh - 98px); 
 
 .ms-empty { font-size: 11px; color: var(--text-mute); line-height: 1.6; }
 .ms-nota {
-  font-size: 9.5px; font-family: var(--mono); color: var(--text-mute);
+  font-size: 11px; font-family: var(--mono); color: var(--text-mute);
   line-height: 1.6; border-top: 1px solid var(--border); padding-top: 10px;
 }
+
+:root[data-tema="claro"] .mapa-viewport {
+  background-color: #dfe3e8;
+  background-image:
+    linear-gradient(rgba(0,0,0,.05) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(0,0,0,.05) 1px, transparent 1px);
+}
+:root[data-tema="claro"] .mapa-canvas { box-shadow: 0 0 0 1px var(--border-2), 0 12px 40px rgba(0,0,0,.18); }
+:root[data-tema="claro"] .zona-tag { background: rgba(255,255,255,.96); }
 
 @media (max-width: 1100px) {
   .mapa-view.visible { grid-template-columns: 1fr; }

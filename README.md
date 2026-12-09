@@ -14,7 +14,20 @@ Docker Desktop (Windows o macOS) o Docker Engine con Compose (Linux).
 2. Crear el archivo de configuración: `Copy-Item .env.example .env` (PowerShell) o `cp .env.example .env`.
 3. Editar `.env` y reemplazar cada valor `cambiar_por_...`. Sin `DB_PASSWORD` y las credenciales MQTT los contenedores no arrancan.
 4. `docker compose up -d --build`
-5. Abrir http://localhost:8080 e ingresar con `ADMIN_PASSWORD` (puede hacer todo) o `VISOR_PASSWORD` (solo mira).
+5. Abrir http://localhost:8080 e ingresar con el usuario `admin` y la clave definida en `ADMIN_PASSWORD`. Desde GESTIONAR USUARIOS se crean las cuentas de cada persona.
+
+## Usuarios y roles
+
+Cada persona entra con su propio usuario y clave. Las claves se guardan como hash PBKDF2-SHA256 con sal (nunca en texto plano).
+
+| Rol | Qué puede hacer |
+|---|---|
+| Administrador | Todo: gestionar usuarios y nodos, editar el mapa, imprimir QR, probar la alarma, reconocer alarmas e inspeccionar |
+| Operador | Ver panel, mapa y predictivo, reconocer alarmas y registrar inspecciones por QR |
+
+Los usuarios no se borran, se desactivan, para conservar quién reconoció cada alerta y quién hizo cada inspección. Siempre queda al menos un administrador activo.
+
+Al presionar el ícono de la llama (arriba a la izquierda) se abre el menú de usuario: **Mi perfil** (datos de la cuenta y cambio de la propia clave), **Gestionar usuarios** (solo administrador), **Modo claro / Modo oscuro** y **Cerrar sesión**. Al cambiar la clave se cierran las demás sesiones abiertas de esa persona. El modo claro es de alto contraste, pensado para pantallas con luz fuerte, y cada navegador recuerda el modo elegido.
 
 ## Variables de `.env`
 
@@ -23,8 +36,7 @@ Docker Desktop (Windows o macOS) o Docker Engine con Compose (Linux).
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Base de datos PostgreSQL (la crea el contenedor) |
 | `MQTT_USER`, `MQTT_PASSWORD` | Credencial de los nodos (`config.h` del firmware). Cada nodo solo puede publicar en `cimubb/<su NODE_ID>/sensores` |
 | `MQTT_BACKEND_USER`, `MQTT_BACKEND_PASSWORD` | Credencial del backend, con acceso a todos los canales |
-| `ADMIN_PASSWORD`, `VISOR_PASSWORD` | Claves de acceso al dashboard, por rol |
-| `INSPECCION_PIN` | PIN que piden los formularios de inspección por QR |
+| `ADMIN_PASSWORD` | Clave del usuario inicial `admin`. Solo se usa la primera vez, cuando todavía no hay usuarios |
 | `RETENCION_DIAS` | Días que se conservan las mediciones detalladas (por defecto 90) |
 | `SENSOR_SIN_LECTURA_S` | Opcional: segundos sin lectura de un sensor antes de alertar (por defecto 300) |
 | `WS_PORT`, `DASHBOARD_PORT` | Puertos publicados del WebSocket (8766) y del dashboard (8080) |
@@ -32,8 +44,8 @@ Docker Desktop (Windows o macOS) o Docker Engine con Compose (Linux).
 ## Servicios
 
 - `mosquitto`: broker MQTT con usuario, clave y permisos por nodo (puerto 1883).
-- `backend`: recibe las lecturas, detecta alertas, corre el análisis predictivo cada 15 minutos, atiende el dashboard (WebSocket 8766) y los formularios de inspección.
-- `postgres`: tablas `nodos`, `mediciones`, `alertas`, `mapa_zonas` y `revisiones`. No expone puerto.
+- `backend`: recibe las lecturas, detecta alertas, corre el análisis predictivo cada minuto, atiende el dashboard (WebSocket 8766) y los formularios de inspección.
+- `postgres`: tablas `usuarios`, `nodos`, `mediciones`, `alertas`, `mapa_zonas` y `revisiones`. No expone puerto.
 - `dashboard`: Nginx publicando la carpeta `Web/` tal cual (no necesita imagen propia) y reenviando `/ws/` al WebSocket del backend, de modo que el navegador y el celular solo necesitan el puerto del dashboard.
 
 El botón PROBAR ALARMA (solo administrador) hace sonar la alarma unos segundos en todas las pantallas sin registrar una alerta.
@@ -42,8 +54,8 @@ El botón PROBAR ALARMA (solo administrador) hace sonar la alarma unos segundos 
 
 | Carpeta | Contenido |
 |---|---|
-| `Backend/` | `backend_server.py` (MQTT, WebSocket, alertas, sesiones, QR), `db.py` (PostgreSQL), `analisis.py` (tendencias y anomalías) |
-| `Web/` | Todo lo que publica Nginx: `index.html` (la página del panel) y una carpeta por pestaña: `monitoreo/`, `mapa/` (con el plano, los íconos y `qrcode.js`), `predictivo/`, y `inspeccion/` (la página que abre el QR en el celular) |
+| `Backend/` | `backend_server.py` (MQTT, WebSocket, alertas, usuarios y sesiones, QR), `db.py` (PostgreSQL), `claves.py` (hash de claves), `analisis.py` (tendencias y anomalías) |
+| `Web/` | Todo lo que publica Nginx: `index.html` (la página del panel) y una carpeta por pestaña: `monitoreo/` (con `usuarios.js`: menú de usuario, perfil y gestión de usuarios, y `sweetalert2.all.min.js`: ventanas de confirmación), `mapa/` (con el plano, los íconos y `qrcode.js`), `predictivo/`, y `inspeccion/` (la página que abre el QR en el celular) |
 | `docker/` | `Dockerfile` del backend y configuración de Mosquitto y Nginx |
 
 Fuera de este repositorio: el firmware de los nodos y la guía de instalación del servidor, en `Firmware-y-Despliegue/`.

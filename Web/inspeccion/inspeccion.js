@@ -17,15 +17,30 @@
   let respuestas = {};
   let foto = null;
   let esperando = null;
+  let nombreSesion = null;
 
   const $ = id => document.getElementById(id);
 
-  function leerNombre() {
-    try { return localStorage.getItem('inspector') || ''; } catch (e) { return ''; }
+  function leerToken() {
+    try { return localStorage.getItem('sesion') || ''; } catch (e) { return ''; }
   }
 
-  function guardarNombre(nombre) {
-    try { localStorage.setItem('inspector', nombre); } catch (e) {}
+  function guardarToken(token) {
+    try { if (token) localStorage.setItem('sesion', token); else localStorage.removeItem('sesion'); } catch (e) {}
+  }
+
+  function mostrarSesion(nombre) {
+    nombreSesion = nombre || null;
+    if (!nombreSesion) guardarToken('');
+    $('nombreSesion').textContent = nombreSesion || '';
+    $('bloqueSesion').classList.toggle('visible', !!nombreSesion);
+    $('bloqueIngreso').classList.toggle('oculto', !!nombreSesion);
+  }
+
+  function cambiarUsuario() {
+    if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ cmd: 'cerrar_sesion', token: leerToken() }));
+    mostrarSesion(null);
+    $('usuario').focus();
   }
 
   function mostrarAviso(texto) {
@@ -45,6 +60,7 @@
   }
 
   function recibir(msg) {
+    if (msg.type === 'sesion') return mostrarSesion(msg.nombre);
     if (msg.type === 'equipo') return mostrarEquipo(msg);
     if (msg.type === 'equipo_no_existe') return equipoInvalido('Este código QR ya no corresponde a ningún equipo del mapa.');
     if ((msg.type === 'revision_ok' || msg.type === 'revision_error') && esperando) {
@@ -138,9 +154,13 @@
     }
   }
 
-  function validar(inspector, pin) {
-    if (inspector.length < 2) return 'Escribe tu nombre.';
-    if (!pin) return 'Escribe el PIN de inspector.';
+  function credenciales() {
+    if (nombreSesion) return { token: leerToken() };
+    return { usuario: $('usuario').value.trim(), clave: $('clave').value };
+  }
+
+  function validar(acceso) {
+    if (!acceso.token && (!acceso.usuario || !acceso.clave)) return 'Escribe tu usuario y tu clave.';
     if (items.some(i => typeof respuestas[i.id] !== 'boolean')) return 'Responde Sí o No en todos los puntos.';
     if (!foto) return 'Toma una foto del equipo.';
     return '';
@@ -148,9 +168,8 @@
 
   async function enviar(ev) {
     ev.preventDefault();
-    const inspector = $('inspector').value.trim();
-    const pin = $('pin').value.trim();
-    const problema = validar(inspector, pin);
+    const acceso = credenciales();
+    const problema = validar(acceso);
     $('error').textContent = problema;
     if (problema) return;
 
@@ -162,15 +181,18 @@
       const respuesta = await new Promise(resolver => {
         esperando = resolver;
         ws.send(JSON.stringify({
-          cmd: 'guardar_revision', zona_id: zonaId, inspector, pin,
+          cmd: 'guardar_revision', zona_id: zonaId, ...acceso,
           checklist: respuestas, falla: $('falla').checked,
           comentario: $('comentario').value.trim(), foto,
         }));
       });
       if (respuesta.type === 'revision_ok') {
-        guardarNombre(inspector);
+        guardarToken(respuesta.token);
+        mostrarSesion(respuesta.nombre);
+        $('clave').value = '';
         terminar(respuesta.estado);
       } else {
+        if (respuesta.ingresar) mostrarSesion(null);
         $('error').textContent = respuesta.mensaje;
       }
     } catch (e) {
@@ -189,7 +211,6 @@
   function reiniciar() {
     respuestas = {};
     foto = null;
-    $('pin').value = '';
     $('comentario').value = '';
     $('falla').checked = false;
     $('foto').value = '';
@@ -201,10 +222,10 @@
   }
 
   document.addEventListener('DOMContentLoaded', async () => {
-    $('inspector').value = leerNombre();
     $('foto').addEventListener('change', elegirFoto);
     $('formulario').addEventListener('submit', enviar);
     $('otra').addEventListener('click', reiniciar);
+    $('cambiarUsuario').addEventListener('click', cambiarUsuario);
 
     if (!zonaId) {
       equipoInvalido('Este enlace no trae el código del equipo. Escanea de nuevo la etiqueta QR.');
@@ -213,6 +234,7 @@
     try {
       await conectar();
       ws.send(JSON.stringify({ cmd: 'info_equipo', zona_id: zonaId }));
+      if (leerToken()) ws.send(JSON.stringify({ cmd: 'sesion', token: leerToken() }));
     } catch (e) {
       equipoInvalido('No hay conexión con el servidor. Revisa que el celular esté en la red del sistema.');
     }
