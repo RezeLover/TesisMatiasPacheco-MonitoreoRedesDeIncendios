@@ -30,7 +30,7 @@ MQTT_USER      = os.getenv("MQTT_USER", "")
 MQTT_PASSWORD  = os.getenv("MQTT_PASSWORD", "")
 MQTT_TOPIC_SUB = "cimubb/+/sensores"
 
-WS_HOST = "0.0.0.0"
+WS_HOST = os.getenv("WS_HOST", "0.0.0.0")
 WS_PORT = 8766
 
 BUFFER_SIZE = 200
@@ -63,8 +63,8 @@ INTENTOS_MAX_IP      = 10
 BLOQUEO_IP_S         = 300
 RETENCION_DIAS       = int(os.getenv("RETENCION_DIAS", "90"))
 
-COMANDOS_ADMIN = {"probar_alarma", "crear_nodo", "editar_nodo", "eliminar_nodo", "guardar_zona", "eliminar_zona",
-                  "listar_usuarios", "guardar_usuario", "cambiar_estado_usuario"}
+COMANDOS_ADMIN = {"probar_alarma", "crear_nodo", "editar_nodo", "eliminar_nodo", "aceptar_nodo", "reemplazar_nodo",
+                  "guardar_zona", "eliminar_zona", "listar_usuarios", "guardar_usuario", "cambiar_estado_usuario"}
 
 CHECKLIST = {
     "extintor": [
@@ -131,6 +131,7 @@ buffer_datos   = deque(maxlen=BUFFER_SIZE)
 pkt_counter    = 0
 nodos_estado   = {}
 nodos_registro = {}
+nodos_pendientes = {}
 mapa_zonas     = {}
 mqtt_client    = None
 _loop          = None
@@ -171,19 +172,67 @@ def lista_nodos_registro() -> list:
     ]
 
 
+def lista_pendientes() -> list:
+    return [{"node_id": nid, **info} for nid, info in sorted(nodos_pendientes.items())]
+
+
+def nombre_zona(zona) -> str:
+    return str(zona or "—").strip()[:64] or "—"
+
+
 def registrar_nodo(node_id: str, zona, sensores: list):
-    zona = str(zona or "—").strip()[:64] or "—"
+    zona = nombre_zona(zona)
+    nodos_pendientes.pop(node_id, None)
     nodos_registro[node_id] = {"zona": zona, "sensores": sensores}
     db.guardar_nodo(node_id, zona, sensores)
     nodos_estado.setdefault(node_id, _estado_inicial(zona))["zona"] = zona
 
 
+def anotar_pendiente(node_id: str, zona, sensores: list) -> bool:
+    info = nodos_pendientes.get(node_id)
+    if info and all(s in info["sensores"] for s in sensores):
+        info["visto"] = ahora_iso()
+        return False
+    conocidos = set(sensores) | set(info["sensores"] if info else [])
+    sensores = [s for s in SENSORES_VALIDOS if s in conocidos]
+    zona = info["zona"] if info else nombre_zona(zona)
+    nodos_pendientes[node_id] = {"zona": zona, "sensores": sensores, "visto": ahora_iso()}
+    db.guardar_nodo(node_id, zona, sensores, "pendiente")
+    return True
+
+
+def traspasar_nodo(anterior: str, nuevo: str):
+    nodos_pendientes.pop(nuevo, None)
+    nodos_registro[nuevo] = nodos_registro.pop(anterior)
+    nodos_estado.pop(anterior, None)
+    nodos_estado[nuevo] = _estado_inicial(nodos_registro[nuevo]["zona"])
+    ultimo_analisis.pop(anterior, None)
+    with _lock_episodios:
+        for clave in [k for k in episodios if k[0] == anterior]:
+            episodios.setdefault((nuevo, clave[1]), []).extend(episodios.pop(clave))
+        for clave in [k for k in ultima_lectura if k[0] == anterior]:
+            ultima_lectura[(nuevo, clave[1])] = ultima_lectura.pop(clave)
+    for alerta in alertas_sin_bd.values():
+        if alerta["datos"].get("node_id") == anterior:
+            alerta["datos"]["node_id"] = nuevo
+    for paquete in buffer_datos:
+        if paquete.get("node_id") == anterior:
+            paquete["node_id"] = nuevo
+    for zona in mapa_zonas.values():
+        zona["node_ids"] = [nuevo if n == anterior else n for n in zona["node_ids"]]
+
+
 def cargar_nodos_registro():
     for n in db.obtener_nodos():
+        if n["estado"] == "pendiente":
+            nodos_pendientes[n["node_id"]] = {"zona": n["zona"], "sensores": n["sensores"], "visto": n["visto"]}
+            continue
         nodos_registro[n["node_id"]] = {"zona": n["zona"], "sensores": n["sensores"]}
         nodos_estado.setdefault(n["node_id"], _estado_inicial(n["zona"]))
     if nodos_registro:
         print(f"[NODOS] {len(nodos_registro)} nodo(s) cargados del registro")
+    if nodos_pendientes:
+        print(f"[NODOS] {len(nodos_pendientes)} nodo(s) nuevos esperando aprobación: {', '.join(nodos_pendientes)}")
 
 
 def _fraccion(valor, minimo: float = 0.0) -> float:
@@ -225,18 +274,15 @@ def cargar_zonas():
         mapa_zonas[z["id"]] = z
     if mapa_zonas:
         print(f"[MAPA] {len(mapa_zonas)} zona(s) cargadas del registro")
-    quitar_nodo_de_zonas([nid for nid in {n for z in mapa_zonas.values() for n in z["node_ids"]} if nid not in nodos_registro])
 
 
-def quitar_nodo_de_zonas(node_ids: list) -> bool:
+def quitar_nodo_de_zonas(node_id: str) -> bool:
     cambio = False
     for zona in mapa_zonas.values():
-        restantes = [n for n in zona["node_ids"] if n not in node_ids]
-        if len(restantes) != len(zona["node_ids"]):
-            zona["node_ids"] = restantes
-            db.guardar_zona(zona)
+        if node_id in zona["node_ids"]:
+            zona["node_ids"] = [n for n in zona["node_ids"] if n != node_id]
             cambio = True
-            print(f"[MAPA] Zona '{zona['nombre']}' desvinculada de {', '.join(n for n in node_ids if n not in restantes)}")
+            print(f"[MAPA] Zona '{zona['nombre']}' desvinculada de {node_id}")
     return cambio
 
 
@@ -409,7 +455,7 @@ def _log_paquete(processed: dict, atraso_s: float = 0):
 
 
 def msg_nodos_config() -> str:
-    return json.dumps({"type": "nodos_config", "nodos": lista_nodos_registro()})
+    return json.dumps({"type": "nodos_config", "nodos": lista_nodos_registro(), "pendientes": lista_pendientes()})
 
 
 def msg_node_status() -> str:
@@ -551,19 +597,21 @@ def _on_message(client, userdata, msg):
         nid = raw["node_id"]
         raw = {k: v for k, v in raw.items() if k in CAMPOS_PERMITIDOS}
 
-        nuevo = nid not in nodos_registro
-        if nuevo:
-            registrar_nodo(nid, raw.get("zona", "—"), sensores_de_paquete(raw))
-            print(f"[NODOS] Nodo detectado y registrado: {nid}")
-        else:
-            reg = nodos_registro[nid]
-            faltantes = [s for s in sensores_de_paquete(raw) if s not in reg["sensores"]]
-            if faltantes:
-                registrar_nodo(nid, reg["zona"], reg["sensores"] + faltantes)
-                nuevo = True
-                print(f"[NODOS] Sensores agregados a {nid}: {', '.join(faltantes)}")
-            raw["zona"] = nodos_registro[nid]["zona"]
-            raw = filtrar_por_sensores(raw, nodos_registro[nid]["sensores"])
+        if nid not in nodos_registro:
+            if anotar_pendiente(nid, raw.get("zona"), sensores_de_paquete(raw)):
+                print(f"[NODOS] Nodo nuevo detectado, espera aprobación: {nid}")
+                _en_loop(broadcast(msg_nodos_config()))
+            guardar_lectura_pendiente(client, raw)
+            return
+
+        reg = nodos_registro[nid]
+        faltantes = [s for s in sensores_de_paquete(raw) if s not in reg["sensores"]]
+        nuevo = bool(faltantes)
+        if faltantes:
+            registrar_nodo(nid, reg["zona"], reg["sensores"] + faltantes)
+            print(f"[NODOS] Sensores agregados a {nid}: {', '.join(faltantes)}")
+        raw["zona"] = nodos_registro[nid]["zona"]
+        raw = filtrar_por_sensores(raw, nodos_registro[nid]["sensores"])
 
         nodos_estado[nid] = {
             "online":    True,
@@ -572,7 +620,6 @@ def _on_message(client, userdata, msg):
         }
 
         processed = procesar_paquete(raw)
-        ack = json.dumps({"status": "OK", "pkt_num": processed["pkt_num"], "nivel": processed["nivel"]})
 
         edad = raw.get("edad_s") or 0
         if edad > EDAD_ATRASADA_S:
@@ -581,7 +628,7 @@ def _on_message(client, userdata, msg):
             db.guardar_medicion(processed)
             eventos = registrar_alertas(processed)
             _log_paquete(processed, edad)
-            client.publish(f"cimubb/{nid}/ack", ack)
+            enviar_ack(client, processed)
             _en_loop(difundir_eventos(eventos))
             return
 
@@ -596,7 +643,7 @@ def _on_message(client, userdata, msg):
         eventos = registrar_alertas(processed) + actualizar_episodios(nid, "sistema", [], processed)
         buffer_datos.append(processed)
         _log_paquete(processed)
-        client.publish(f"cimubb/{nid}/ack", ack)
+        enviar_ack(client, processed)
 
         _en_loop(broadcast(json.dumps(processed)))
         _en_loop(difundir_eventos(eventos))
@@ -606,6 +653,20 @@ def _on_message(client, userdata, msg):
 
     except Exception as e:
         print(f"[MQTT ERROR] {e}")
+
+
+def enviar_ack(client, processed: dict):
+    client.publish(f"cimubb/{processed['node_id']}/ack",
+                   json.dumps({"status": "OK", "pkt_num": processed["pkt_num"], "nivel": processed["nivel"]}))
+
+
+def guardar_lectura_pendiente(client, raw: dict):
+    processed = procesar_paquete(raw)
+    edad = raw.get("edad_s") or 0
+    if edad > EDAD_ATRASADA_S:
+        processed["medido_en"] = datetime.now(timezone.utc) - timedelta(seconds=edad)
+    db.guardar_medicion(processed)
+    enviar_ack(client, processed)
 
 
 def _on_disconnect(client, userdata, flags, rc, properties):
@@ -642,12 +703,37 @@ async def atender_comando(cmd: dict, ws, sesion: dict):
             restantes = [p for p in buffer_datos if p.get("node_id") != nid]
             buffer_datos.clear()
             buffer_datos.extend(restantes)
-            db.eliminar_nodo(nid)
-            print(f"[NODOS] Nodo eliminado: {nid}")
+            await en_hilo(db.dar_de_baja_nodo, nid)
+            print(f"[NODOS] Nodo dado de baja: {nid}")
             await broadcast(msg_nodos_config())
             await broadcast(msg_node_status())
-            if quitar_nodo_de_zonas([nid]):
+            if quitar_nodo_de_zonas(nid):
                 await broadcast(msg_mapa_config())
+
+    elif accion == "aceptar_nodo":
+        nid = str(cmd.get("node_id") or "")
+        info = nodos_pendientes.get(nid)
+        if info:
+            registrar_nodo(nid, info["zona"], info["sensores"])
+            print(f"[NODOS] Nodo aceptado como nuevo: {nid} ({sesion['usuario']})")
+            await broadcast(msg_nodos_config())
+            await broadcast(msg_node_status())
+
+    elif accion == "reemplazar_nodo":
+        nid = str(cmd.get("node_id") or "")
+        anterior = str(cmd.get("reemplaza") or "")
+        if nid not in nodos_pendientes or anterior not in nodos_registro:
+            await ws.send(json.dumps({"type": "error_comando", "mensaje": "Ese nodo ya no está disponible."}))
+        elif not await en_hilo(db.reemplazar_nodo, nid, anterior, sesion["usuario_id"]):
+            await ws.send(json.dumps({"type": "error_comando", "mensaje": "No se pudo guardar el reemplazo."}))
+        else:
+            traspasar_nodo(anterior, nid)
+            print(f"[NODOS] {nid} reemplaza a {anterior} ({sesion['usuario']})")
+            await broadcast(msg_nodos_config())
+            await broadcast(msg_node_status())
+            await broadcast(msg_mapa_config())
+            await difundir_eventos(await en_hilo(ejecutar_analisis))
+            await broadcast(msg_analisis_resumen())
 
     elif accion == "cerrar_sesion":
         sesiones.pop(sesion["token"], None)
@@ -655,6 +741,7 @@ async def atender_comando(cmd: dict, ws, sesion: dict):
     elif accion == "guardar_zona":
         zona = sanear_zona(cmd.get("zona"))
         if zona:
+            zona["node_ids"] = [n for n in dict.fromkeys(zona["node_ids"]) if n in nodos_registro]
             mapa_zonas[zona["id"]] = zona
             db.guardar_zona(zona)
             await broadcast(msg_mapa_config())

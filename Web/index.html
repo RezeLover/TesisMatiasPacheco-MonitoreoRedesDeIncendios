@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Supervisión Red de Incendio — CIMUBB</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Sans+Condensed:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" media="print" onload="this.media='all'">
   <script>try { if (localStorage.getItem('tema') === 'claro') document.documentElement.dataset.tema = 'claro'; } catch (e) {}</script>
-  <link rel="stylesheet" href="monitoreo/dashboard.css?v=27">
-  <link rel="stylesheet" href="mapa/mapa.css?v=13">
-  <link rel="stylesheet" href="predictivo/predictivo.css?v=6">
+  <link rel="stylesheet" href="monitoreo/dashboard.css?v=31">
+  <link rel="stylesheet" href="mapa/mapa.css?v=14">
+  <link rel="stylesheet" href="predictivo/predictivo.css?v=7">
   <script src="monitoreo/sweetalert2.all.min.js?v=11.14.5" defer></script>
-  <script src="monitoreo/dashboard.js?v=31" defer></script>
+  <script src="monitoreo/dashboard.js?v=34" defer></script>
   <script src="monitoreo/usuarios.js?v=4" defer></script>
   <script src="mapa/qrcode.js?v=2" defer></script>
   <script src="mapa/mapa.js?v=21" defer></script>
@@ -103,7 +103,7 @@
     <button class="btn-reconocer" id="btnReconocer" onclick="reconocerAlarma()">RECONOCER ALARMA</button>
 
     <div class="control-section">
-      <button class="btn-file solo-admin" onclick="abrirGestionNodos()">Gestionar nodos</button>
+      <button class="btn-file solo-admin" onclick="abrirGestionNodos()">Gestionar nodos<span class="nm-contador" id="nmContador" hidden></span></button>
       <button class="btn-action solo-admin" id="btnProbarAlarma" onclick="probarAlarma()" title="Hace sonar la alarma unos segundos en todas las pantallas, sin registrar una alerta">Probar alarma</button>
       <button class="btn-action" onclick="limpiarPantalla()" title="Solo limpia la pantalla: el historial queda guardado">Limpiar pantalla</button>
     </div>
@@ -184,6 +184,7 @@
     </div>
     <div class="modal-body">
       <div class="nm-aviso" id="nmAviso"></div>
+      <div class="nm-pendientes" id="nmPendientes"></div>
       <div class="nm-list" id="nmList"></div>
       <button class="nm-nuevo" id="nmNuevo" onclick="prepararNodoNuevo()">+ Preparar nodo nuevo</button>
       <div class="nm-form" id="nmForm">

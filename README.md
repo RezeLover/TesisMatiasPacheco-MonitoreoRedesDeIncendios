@@ -45,7 +45,7 @@ Al presionar el ícono de la llama (arriba a la izquierda) se abre el menú de u
 
 - `mosquitto`: broker MQTT con usuario, clave y permisos por nodo (puerto 1883).
 - `backend`: recibe las lecturas, detecta alertas, corre el análisis predictivo cada minuto (solo de los nodos registrados en Gestionar nodos), atiende el dashboard (WebSocket 8766) y los formularios de inspección.
-- `postgres`: tablas `usuarios`, `nodos`, `mediciones`, `alertas`, `mapa_zonas` y `revisiones`. No expone puerto.
+- `postgres`: tablas `usuarios`, `nodos`, `mediciones`, `alertas`, `mapa_zonas`, `zona_nodos` (qué nodos tiene cada zona), `reemplazos_nodo` y `revisiones`, unidas con claves foráneas. No expone puerto.
 - `dashboard`: Nginx publicando la carpeta `Web/` tal cual (no necesita imagen propia) y reenviando `/ws/` al WebSocket del backend, de modo que el navegador y el celular solo necesitan el puerto del dashboard.
 
 El botón **Probar alarma** (solo administrador) hace sonar la alarma unos segundos en todas las pantallas sin registrar una alerta.
@@ -64,4 +64,20 @@ Fuera de este repositorio: el firmware de los nodos y la guía de instalación d
 
 ## Nodos físicos
 
-Cada nodo necesita un `config.h` (copiar `Firmware/config.h.example`) con la red WiFi, la IP del servidor y el `MQTT_USER`/`MQTT_PASSWORD` del `.env`. El `NODE_ID` de cada nodo debe ser único, porque el broker lo usa para limitar en qué canal puede publicar. Los nodos se registran solos la primera vez que publican; desde **Gestionar nodos** se les asigna zona y sensores, y desde Mapa → MODO EDICIÓN se ubican en el plano. Al eliminar un nodo deja de aparecer en el Panel y en el Predictivo, pero sus mediciones quedan guardadas hasta cumplir `RETENCION_DIAS`.
+Cada nodo necesita un `config.h` (copiar `Firmware/config.h.example`) con la red WiFi, la IP del servidor y el `MQTT_USER`/`MQTT_PASSWORD` del `.env`. El `NODE_ID` de cada nodo debe ser único, porque el broker lo usa para limitar en qué canal puede publicar.
+
+Cuando llega un `NODE_ID` desconocido, el nodo aparece en **Gestionar nodos → Nodos nuevos detectados** y sus lecturas se guardan, pero no se muestra en el Panel hasta que un administrador elija:
+
+- **Agregar como nuevo**: queda registrado como un nodo más.
+- **Reemplaza a…**: toma el lugar de un nodo existente (por ejemplo, una placa que se cambió o se reprogramó con otro ID). Hereda su zona, sensores, ubicación en el mapa y todo su historial, y queda anotado quién hizo el cambio y cuándo.
+
+Un nodo preparado antes con **+ Preparar nodo nuevo** se acepta solo al publicar. Desde Mapa → MODO EDICIÓN se ubican en el plano; un nodo puede estar en varias zonas. Al eliminar un nodo queda dado de baja: deja de aparecer en el Panel y en el Predictivo, pero su historial se conserva (la base de datos no permite borrar un nodo con mediciones).
+
+## Reglas de la base de datos
+
+| Relación | Al cambiar el ID | Al borrar |
+|---|---|---|
+| `mediciones`, `alertas` → `nodos` | Se actualiza sola (CASCADE) | No se permite si hay historial (RESTRICT); el nodo se da de baja |
+| `zona_nodos` → `nodos` y `mapa_zonas` | Se actualiza sola (CASCADE) | Se borra el vínculo (CASCADE) |
+| `revisiones` → `mapa_zonas` | Se actualiza sola (CASCADE) | La revisión se conserva con el nombre de la zona (SET NULL) |
+| `alertas`, `revisiones`, `reemplazos_nodo` → `usuarios` | Se actualiza sola (CASCADE) | No se permite (RESTRICT); el usuario se desactiva |

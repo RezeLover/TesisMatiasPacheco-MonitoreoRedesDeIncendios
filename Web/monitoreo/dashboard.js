@@ -49,6 +49,7 @@ let contadorAlertas   = 0;
 let nodoSeleccionado = null;
 
 let configNodos = new Map();
+let nodosPendientes = [];
 let criticosPrevios = new Set();
 let timerTitulo  = null;
 let contextoAudio    = null;
@@ -265,7 +266,7 @@ function actualizarTarjeta(node) {
 function obtenerNodo(id, zona) {
   let node = nodos.get(id);
   if (!node) {
-    node = { id, zona: zona || '—', online: false, live: false, latest: null, nivel: 'offline' };
+    node = { id, zona: zona || '—', online: false, latest: null, nivel: 'offline' };
     nodos.set(id, node);
   }
   return node;
@@ -276,7 +277,6 @@ function actualizarNodo(p) {
   const node = obtenerNodo(id, p.zona);
   node.zona   = p.zona || node.zona;
   node.online = true;
-  node.live   = true;
   node.latest = p;
   node.ultima = p.server_ts || node.ultima;
   node.nivel  = nivelDe(p);
@@ -305,8 +305,12 @@ function actualizarEstadoNodos(statusNodes) {
   recalcularGlobal();
 }
 
-function aplicarConfigNodos(list) {
+function aplicarConfigNodos(list, pendientes) {
   configNodos = new Map(list.map(n => [n.node_id, n]));
+  nodosPendientes = pendientes;
+  const contador = document.getElementById('nmContador');
+  contador.hidden = !pendientes.length;
+  contador.textContent = pendientes.length === 1 ? '1 nuevo' : `${pendientes.length} nuevos`;
 
   configNodos.forEach((cfg, id) => {
     const node = obtenerNodo(id, cfg.zona);
@@ -316,7 +320,7 @@ function aplicarConfigNodos(list) {
 
   [...nodos.keys()].forEach(id => {
     const n = nodos.get(id);
-    if (!configNodos.has(id) && !n.live) {
+    if (!configNodos.has(id)) {
       if (n.el) n.el.root.remove();
       nodos.delete(id);
       if (nodoSeleccionado === id) nodoSeleccionado = null;
@@ -689,7 +693,70 @@ function dibujarSelectorSensores() {
     </label>`).join('');
 }
 
+function dibujarPendientes() {
+  const box = document.getElementById('nmPendientes');
+  box.innerHTML = '';
+  if (!nodosPendientes.length) return;
+  box.innerHTML = `
+    <div class="nm-pend-titulo">Nodos nuevos detectados</div>
+    <div class="nm-help">Estas placas enviaron datos con un ID que no estaba registrado. Sus lecturas se guardan igual. Indica si es un nodo nuevo o si reemplaza a uno que ya existe.</div>`;
+  nodosPendientes.forEach(p => {
+    const row = document.createElement('div');
+    row.className = 'nm-row pendiente';
+    row.innerHTML = `
+      <div class="nm-info">
+        <div class="nm-id"></div>
+        <div class="nm-meta"></div>
+      </div>
+      <div class="nm-btns">
+        <button>Agregar como nuevo</button>
+        <button>Reemplaza a…</button>
+      </div>`;
+    const sens = (p.sensores || []).map(id => sensorPorId(id)?.corto || id).join(' · ') || 'sin sensores';
+    row.querySelector('.nm-id').textContent = p.node_id;
+    row.querySelector('.nm-meta').textContent = p.visto ? `${sens} · último dato ${textoHora(p.visto)}` : sens;
+    const [aceptar, reemplazar] = row.querySelectorAll('button');
+    aceptar.addEventListener('click', () => aceptarNodo(p.node_id));
+    reemplazar.addEventListener('click', () => reemplazarNodo(p.node_id));
+    box.appendChild(row);
+  });
+}
+
+function aceptarNodo(id) {
+  if (!enviarComando({ cmd: 'aceptar_nodo', node_id: id })) return;
+  avisoGestion(`Agregado como nodo nuevo: ${id}`);
+}
+
+async function reemplazarNodo(id) {
+  const opciones = {};
+  [...configNodos.values()]
+    .sort((a, b) => Number(!!nodos.get(a.node_id)?.online) - Number(!!nodos.get(b.node_id)?.online) || a.zona.localeCompare(b.zona))
+    .forEach(cfg => { opciones[cfg.node_id] = escapar(`${cfg.zona} (${cfg.node_id})`); });
+  if (!Object.keys(opciones).length) {
+    avisoGestion('No hay nodos registrados para reemplazar.');
+    return;
+  }
+  const respuesta = await Swal.fire({
+    titleText: `¿A qué nodo reemplaza ${id}?`,
+    text: `El nodo elegido pasa a llamarse ${id} y conserva su zona, sensores, ubicación en el mapa e historial. No se borra nada.`,
+    input: 'select',
+    inputOptions: opciones,
+    inputPlaceholder: 'Elige el nodo',
+    inputValidator: valor => valor ? undefined : 'Elige un nodo.',
+    showCancelButton: true,
+    confirmButtonText: 'Reemplazar',
+    cancelButtonText: 'Cancelar',
+    reverseButtons: true,
+    buttonsStyling: false,
+    customClass: CLASES_SWAL,
+  });
+  if (!respuesta.isConfirmed) return;
+  if (!enviarComando({ cmd: 'reemplazar_nodo', node_id: id, reemplaza: respuesta.value })) return;
+  avisoGestion(`${id} reemplaza a ${respuesta.value}`);
+}
+
 function dibujarListaNodos() {
+  dibujarPendientes();
   const box = document.getElementById('nmList');
   box.innerHTML = '';
   if (!configNodos.size) {
@@ -790,6 +857,11 @@ function guardarFormularioNodo() {
   avisoGestion(`Guardado ✓  ${zona}`);
 }
 
+const CLASES_SWAL = {
+  popup: 'sw-caja', title: 'sw-titulo', htmlContainer: 'sw-texto', actions: 'sw-acciones',
+  confirmButton: 'sw-boton peligro', cancelButton: 'sw-boton',
+};
+
 async function confirmar(titulo, texto, boton) {
   const respuesta = await Swal.fire({
     title: titulo,
@@ -801,10 +873,7 @@ async function confirmar(titulo, texto, boton) {
     reverseButtons: true,
     focusCancel: true,
     buttonsStyling: false,
-    customClass: {
-      popup: 'sw-caja', title: 'sw-titulo', htmlContainer: 'sw-texto', actions: 'sw-acciones',
-      confirmButton: 'sw-boton peligro', cancelButton: 'sw-boton',
-    },
+    customClass: CLASES_SWAL,
   });
   return respuesta.isConfirmed;
 }
@@ -812,7 +881,7 @@ async function confirmar(titulo, texto, boton) {
 async function eliminarNodo(id) {
   const cfg = configNodos.get(id);
   const nombre = cfg ? `«${cfg.zona}»` : id;
-  if (!await confirmar(`¿Eliminar ${nombre}?`, `${id}. Si sigue encendido, volverá a aparecer al enviar datos.`, 'Eliminar')) return;
+  if (!await confirmar(`¿Eliminar ${nombre}?`, `${id}. Su historial se conserva. Si la placa sigue encendida, aparecerá como nodo nuevo detectado.`, 'Eliminar')) return;
   if (idEnEdicion === id) ocultarFormularioNodo();
   enviarComando({ cmd: 'eliminar_nodo', node_id: id });
   avisoGestion(`Eliminado: ${cfg ? cfg.zona : id}`);
@@ -833,7 +902,7 @@ function conectarWS() {
         case 'login_error':     mostrarLogin(data.mensaje); break;
         case 'history':         if (Array.isArray(data.data)) data.data.forEach(procesarPaquete); break;
         case 'node_status':     actualizarEstadoNodos(data.nodes || {}); break;
-        case 'nodos_config':    aplicarConfigNodos(data.nodos || []); break;
+        case 'nodos_config':    aplicarConfigNodos(data.nodos || [], data.pendientes || []); break;
         case 'mapa_config':     window.mapaRecibirZonas?.(data.zonas || []); break;
         case 'alert_log':       cargarRegistro(data.data || []); break;
         case 'alert_log_entry': agregarAlerta(data.entry); break;

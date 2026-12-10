@@ -20,7 +20,7 @@ body:has(.crit-banner.visible) .pred-view.visible { height: calc(100vh - 98px); 
 .cerrado-lista .pd-titulo { display: none; }
 .pred-main { padding: 22px 26px; overflow-y: auto; min-width: 0; }
 
-.pd-titulo { font-size: 15px; font-weight: 600; color: var(--text); }
+.pd-titulo { font-size: 17px; font-weight: 600; font-family: var(--cond); color: var(--text); }
 .pd-vacio { font-size: 13px; color: var(--text-mute); line-height: 1.6; }
 .pd-vacio.grande { font-size: 14px; padding: 40px 0; text-align: center; }
 
@@ -31,7 +31,7 @@ body:has(.crit-banner.visible) .pred-view.visible { height: calc(100vh - 98px); 
 }
 .pd-nodo:hover { border-color: var(--border-2); }
 .pd-nodo.sel { border-color: var(--link); box-shadow: inset 3px 0 0 var(--link); }
-.pd-nodo b { font-size: 14px; font-weight: 600; }
+.pd-nodo b { font-size: 15.5px; font-weight: 600; font-family: var(--cond); }
 .pd-nodo-id { font-size: 12.5px; color: var(--text-mute); margin-bottom: 2px; }
 
 .pd-pill {
@@ -51,7 +51,7 @@ body:has(.crit-banner.visible) .pred-view.visible { height: calc(100vh - 98px); 
 .pd-pill.off    .pd-pill-ico { background: var(--text-mute); }
 
 .pd-cab { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
-.pd-h2 { font-size: 21px; font-weight: 600; }
+.pd-h2 { font-size: 24px; font-weight: 600; font-family: var(--cond); line-height: 1.15; }
 .pd-sub { font-size: 13px; color: var(--text-mute); margin-top: 4px; }
 
 .pd-reglas { display: flex; flex-direction: column; gap: 8px; margin-bottom: 16px; }
@@ -63,7 +63,7 @@ body:has(.crit-banner.visible) .pred-view.visible { height: calc(100vh - 98px); 
   display: flex; flex-direction: column; gap: 8px; min-width: 0;
 }
 .pd-tarjeta-cab { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
-.pd-h3 { font-size: 14.5px; font-weight: 600; color: var(--text-dim); }
+.pd-h3 { font-size: 16px; font-weight: 600; font-family: var(--cond); color: var(--text-dim); }
 .pd-lectura { display: flex; align-items: baseline; gap: 4px; margin-top: 4px; }
 .pd-valor { font-size: 26px; font-weight: 700; font-family: var(--mono); line-height: 1; color: var(--text); }
 .pd-unidad { font-size: 13.5px; color: var(--text-mute); }

@@ -2,7 +2,7 @@
 .hdr-tab {
   background: none; border: none; border-bottom: 3px solid transparent;
   padding: 0 18px; cursor: pointer;
-  font-size: 15px; font-weight: 600; font-family: var(--sans);
+  font-size: 17px; font-weight: 600; font-family: var(--cond);
   color: var(--text-mute); transition: color .15s, border-color .15s;
 }
 .hdr-tab:hover { color: var(--text-dim); }
